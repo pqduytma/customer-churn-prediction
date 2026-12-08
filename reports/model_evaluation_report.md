@@ -130,6 +130,15 @@ What the models add over trivial references. The baselines are fitted on the tra
 | Logistic Regression (evaluated) | 0.845 | 0.840 | 0.658 | 0.627 |
 | Random Forest (evaluated) | 0.846 | 0.843 | 0.657 | 0.650 |
 
+### 3.8 Generalisation (ROC-AUC: training rows, cross-validation, test)
+
+| Model | In-sample (train) | CV (train) | Test | Train − CV | Test − CV |
+|---|---|---|---|---|---|
+| Logistic Regression | 0.849 | 0.846 | 0.840 | +0.003 | -0.006 |
+| Random Forest | 0.885 | 0.848 | 0.843 | +0.037 | -0.005 |
+
+The in-sample score is optimistic by construction (the model has seen those rows); a gap there is memorisation. Generalisation is judged by *Test − CV*: a value near zero means the cross-validated estimate held on customers the model never saw.
+
 ## 4. Business interpretation
 
 All answers use each model's selected threshold unless stated otherwise. Counts are out of 374 churners and 1,035 retained customers in the test set.

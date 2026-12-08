@@ -135,7 +135,7 @@ The model artifact also records the versions it was built with.
         src/models/evaluate.py: thresholds from out-of-fold TRAINING predictions
                                 ─► one pass over the test split ─► metrics, bootstrap CIs, baselines, decision
                                                               │ reports/metrics/evaluation_run.json (+ SHA-256 of each evaluated pipeline)
-        src/models/train.py --package: recommended pipeline + threshold + schema + input policy (no refit;
+        src/models/persistence.py: recommended pipeline + threshold + schema + input policy (no refit;
                                 refuses a pipeline whose SHA-256 differs from the evaluated one)
                                 ─► models/churn_model.joblib + churn_model.json (SHA-256)
                                                               │
@@ -158,11 +158,12 @@ src/                       the package (import as `src.…`)
   data/profile_data.py     column overview, target distribution, duplicates, identifier checks
   data/clean_data.py       logged, row-wise cleaning; features/target split (ID excluded)
   data/split_data.py       stratified, seeded train/test split
-  data/prepare_data.py     freezes, saves and reloads the split (test split guarded)
+  data/prepare_data.py     freezes, saves and reloads the split (file hashes checked, test split guarded)
   features/feature_engineering.py  stateless engineered features (ChurnFeatureEngineer)
   features/preprocessing.py  build_feature_pipeline: engineer -> impute/scale/one-hot
   visualization/eda.py     churn-rate tables, Cramér's V, consistent plots
-  models/train.py          candidate search, CV selection + comparison, fit, save, package
+  models/train.py          candidate search, CV selection + comparison (corrected t-test), fit, save
+  models/persistence.py    packages the evaluated pipeline into the artifact (provenance-checked)
   models/training_report.py  writes reports/model_training_report.md
   models/evaluate.py       out-of-fold thresholds, one test-set evaluation, bootstrap, figures
   models/evaluation_report.py  writes reports/model_evaluation_report.md
@@ -304,7 +305,7 @@ The run is deterministic: re-running gives byte-identical metric files.
 python scripts/package_model.py
 ```
 
-Same as `python -m src.models.train --package`; needs the training and
+Same as `python -m src.models.persistence` (or `python -m src.models.train --package`); needs the training and
 evaluation outputs. It **refits nothing**, and it refuses (`ProvenanceError`) a
 `models/<model>.joblib` whose SHA-256 differs from the one the evaluation
 recorded, e.g. after re-training without re-evaluating. It bundles the
@@ -388,6 +389,7 @@ customer. Input is handled like this:
 | more than 3 missing features in a row | `InvalidInputError`: too little information to score |
 | possible number outside the training range (e.g. `tenure` 90; training 0–72) | scored, listed in `out_of_range_features` and logged |
 | blank `TotalCharges` with `tenure == 0` | 0.0, the same rule as cleaning |
+| label differing only in case, spacing or number format (`month-to-month`, `Two  year`, SeniorCitizen `1.0`) | mapped to the training label |
 | unseen category | scored (all-zero one-hot block), listed in `unseen_categories` and logged |
 
 ## 12. Evaluation results
@@ -439,7 +441,7 @@ pytest --cov=src --cov-report=term-missing
 pytest -m integration
 ```
 
-**Latest result (2026-12-08, after the Milestone 8 fixes):** **403 passed, 0 failed, 0 skipped** in 234 s, with **96% line coverage** of `src/` (14 of them are the integration tests; `pytest -m integration` took 32 s in Milestone 7).
+**Latest result (2026-12-08, after the Milestone 8 fixes):** **434 passed, 0 failed, 0 skipped** in 249 s, with **96% line coverage** of `src/` (14 of them are the integration tests; `pytest -m integration` took 32 s in Milestone 7).
 
 The suite has one file per module (data loading, validation, cleaning,
 preparation, leakage audit, preprocessing, EDA, training, evaluation,
@@ -540,4 +542,4 @@ Not committed:
 - Serve `predict()` behind a small API (e.g. FastAPI) with input-schema
   validation, and monitor input drift and unseen-category rates.
 - Use a non-pickle model format (skops or ONNX) and track experiments (MLflow).
-- The remaining Low findings of the Milestone 8 audit (§10 of the audit report).
+- Rename the `src` package (audit finding L9, left open: the layout is an owner requirement).

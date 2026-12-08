@@ -29,13 +29,15 @@
       "rows": 5634,
       "churned": 1495,
       "churn_rate": 0.265353,
-      "customer_ids_sha256": "a553196dd46b672f6344867707144fbf56a8abe14b338a225662c7208a1450dd"
+      "customer_ids_sha256": "a553196dd46b672f6344867707144fbf56a8abe14b338a225662c7208a1450dd",
+      "file_sha256": "797e975e966977fabc19fee1afccbd29a3b66d9d3f234547db804d774d04571c"
     },
     "test": {
       "rows": 1409,
       "churned": 374,
       "churn_rate": 0.265436,
-      "customer_ids_sha256": "1ad8aefb7e34776a78d76765d2465c630a41b3813b1d7d96d0d1b03d049776f6"
+      "customer_ids_sha256": "1ad8aefb7e34776a78d76765d2465c630a41b3813b1d7d96d0d1b03d049776f6",
+      "file_sha256": "186ad2dec32447e505999991fd63879fa4671caadd6fa9a44588d2d2a9b7b8b3"
     }
   }
 }

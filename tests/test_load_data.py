@@ -61,6 +61,20 @@ class TestConfig:
         with pytest.raises(ConfigError, match="config.data"):
             load_config(write_config(text=textwrap.dedent("project: {random_seed: 1}\n")))
 
+    @pytest.mark.parametrize("value", [None, "", "abc123", "Z" * 64])
+    def test_dataset_hash_is_mandatory(self, tmp_path, value):
+        """Audit finding L6: without a pinned hash a changed upstream file would go unnoticed."""
+        import yaml
+
+        from src.config import DEFAULT_CONFIG_PATH, ConfigError, load_config
+
+        data = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+        data["data"]["sha256"] = value
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        with pytest.raises(ConfigError, match="data.sha256"):
+            load_config(path)
+
     def test_missing_file_is_rejected(self, tmp_path):
         with pytest.raises(ConfigError, match="not found"):
             load_config(tmp_path / "absent.yaml")

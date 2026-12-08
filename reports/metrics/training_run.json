@@ -6,7 +6,7 @@
     "rows": 5634,
     "churn_rate": 0.265353,
     "customer_ids_sha256": "a553196dd46b672f6344867707144fbf56a8abe14b338a225662c7208a1450dd",
-    "split_manifest_sha256": "91166dd42edeac05fe80517fc8860dd23d9c784822891b6ceb4c899f349c18ba"
+    "split_manifest_sha256": "9d06a11a20fe303801f1b2d4c9ec0225a3327acf1039f0f83e8e349b70c3c952"
   },
   "cross_validation": {
     "search": {

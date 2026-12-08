@@ -31,6 +31,7 @@ from src.models.train import (
     candidate_grid,
     cross_validate_pipelines,
     make_cv,
+    corrected_resampled_t_test,
     paired_differences,
     run_training,
     save_training_outputs,
@@ -187,6 +188,33 @@ def test_paired_differences_pair_scores_fold_by_fold():
     assert table.loc["roc_auc", "mean_difference"] == pytest.approx(np.mean([-0.01, 0.02, 0.01]))
     assert (table.loc["roc_auc", "folds_a_higher"], table.loc["roc_auc", "folds_b_higher"]) == (2, 1)
     assert (table.loc["f1", "folds_a_higher"], table.loc["f1", "folds_b_higher"]) == (0, 0)
+
+
+def test_corrected_t_test_matches_the_formula():
+    """Nadeau-Bengio: t = mean / sqrt((1/J + n_test/n_train) * s^2), J - 1 degrees of freedom."""
+    from scipy import stats
+
+    diff = np.array([0.01, 0.02, -0.005, 0.015, 0.0, 0.012])
+    t, p = corrected_resampled_t_test(diff, 0.25)
+    expected_t = diff.mean() / np.sqrt((1 / 6 + 0.25) * diff.var(ddof=1))
+    assert t == pytest.approx(expected_t)
+    assert p == pytest.approx(2 * stats.t.sf(abs(expected_t), df=5))
+    naive_t = diff.mean() / np.sqrt(diff.var(ddof=1) / 6)
+    assert abs(t) < abs(naive_t)   # the correction is more conservative than the naive test
+
+
+def test_corrected_t_test_is_nan_without_variation():
+    assert all(np.isnan(v) for v in corrected_resampled_t_test(np.array([0.01, 0.01, 0.01]), 0.25))
+
+
+def test_paired_differences_add_the_corrected_test_only_when_asked():
+    folds = pd.DataFrame({"model": ["a"] * 3 + ["b"] * 3, "fold": [0, 1, 2] * 2,
+                          "roc_auc": [0.80, 0.82, 0.84, 0.81, 0.80, 0.83], "f1": [0.5] * 6})
+    assert "corrected_p_value" not in paired_differences(folds, "a", "b", SCORING).columns
+    table = paired_differences(folds, "a", "b", SCORING, test_train_ratio=0.5).set_index("metric")
+    t, p = corrected_resampled_t_test(np.array([-0.01, 0.02, 0.01]), 0.5)
+    assert table.loc["roc_auc", "corrected_t"] == pytest.approx(t)
+    assert table.loc["roc_auc", "corrected_p_value"] == pytest.approx(p)
 
 
 # --------------------------------------------------------------------------- real training split
@@ -355,4 +383,5 @@ def test_outputs_are_saved_and_the_saved_pipelines_reload(run, sample, small_con
 
     report = render_training_report(run, paths)
     assert "test split was not read" in report
+    assert "p (corrected)" in report and "Nadeau and Bengio" in report
     assert "No model is declared better here" in report

@@ -126,7 +126,11 @@ def render_training_report(run: TrainingRun, paths: Mapping[str, Path]) -> str:
                if sel.selected_candidate == sel.best_candidate
                else f" Among those, the selected one has the highest mean {_label(sel.tie_breaker)}; "
                     f"its {_label(selection_metric)} is "
-                    f"{summary.loc[sel.selected_candidate, f'mean_{selection_metric}']:.4f}."),
+                    f"{summary.loc[sel.selected_candidate, f'mean_{selection_metric}']:.4f}.")
+            + (f" **So the tie-breaker ({_label(sel.tie_breaker)} at the 0.5 threshold), not "
+               f"{_label(selection_metric)}, made this choice:** the hyperparameters are weakly identified, and "
+               "any of the tied candidates would rank customers about as well."
+               if len(sel.tied_candidates) > 1 and sel.selected_candidate != sel.best_candidate else ""),
         ]
         warnings_total = int(summary["convergence_warnings"].sum())
         if "max_iter" in trained.spec.params:
@@ -169,18 +173,25 @@ def render_training_report(run: TrainingRun, paths: Mapping[str, Path]) -> str:
     ]
     if not run.paired.empty:
         a, b = run.paired.iloc[0]["model_a"], run.paired.iloc[0]["model_b"]
+        corrected = "corrected_p_value" in run.paired.columns
         lines += [
             f"### Paired differences (`{a}` − `{b}`, same folds)",
             "",
             *_table(
-                ["Metric", "Mean difference", "SD of difference", f"Folds `{a}` higher", f"Folds `{b}` higher"],
+                ["Metric", "Mean difference", "SD of difference", f"Folds `{a}` higher", f"Folds `{b}` higher",
+                 *(["Corrected t", "p (corrected)"] if corrected else [])],
                 [[_label(r.metric), f"{r.mean_difference:+.4f}", f"{r.std_difference:.4f}",
-                  f"{r.folds_a_higher}/{r.n_folds}", f"{r.folds_b_higher}/{r.n_folds}"]
+                  f"{r.folds_a_higher}/{r.n_folds}", f"{r.folds_b_higher}/{r.n_folds}",
+                  *([f"{r.corrected_t:+.2f}", f"{r.corrected_p_value:.3f}"] if corrected else [])]
                  for r in run.paired.itertuples()],
             ),
             "",
             "How to read this: the folds of repeated CV reuse the same rows, so they are not independent "
-            "and the fold counts show consistency, not statistical significance. Differences at the "
+            "and the fold counts show consistency, not statistical significance. "
+            + ("The last two columns are Nadeau and Bengio's corrected resampled t-test, which inflates the "
+               "variance by the test/train size ratio to allow for that overlap; it is approximate, and with "
+               "six metrics a p-value near 0.05 is not evidence of a difference. " if corrected else "")
+            + "Differences at the "
             "default threshold (F1, recall, precision) mostly reflect where each model's probabilities sit "
             "relative to 0.5 (for example after class weighting), not ranking quality. No model is declared "
             "better here: that decision belongs to the held-out evaluation in Milestone 5.",
@@ -199,6 +210,10 @@ def render_training_report(run: TrainingRun, paths: Mapping[str, Path]) -> str:
               f"{t.train_roc_auc - comp.loc[name, 'mean_roc_auc']:+.4f}"]
              for name, t in run.models.items()] if "roc_auc" in scoring else [],
         ),
+        "",
+        "A gap that is large next to the fold SD means the model fits noise in its own training rows (deep "
+        "trees do this by design). What matters is whether the cross-validated score holds on unseen rows: "
+        "the held-out evaluation (Milestone 5) reports the test score next to these values.",
         "",
         "## Reproducibility",
         "",

@@ -1,7 +1,7 @@
-metric,model_a,model_b,mean_a,mean_b,mean_difference,std_difference,folds_a_higher,folds_b_higher,n_folds
-roc_auc,logistic_regression,random_forest,0.845510,0.848201,-0.002691,0.002895,3,12,15
-average_precision,logistic_regression,random_forest,0.660083,0.662485,-0.002403,0.005287,5,10,15
-f1,logistic_regression,random_forest,0.631399,0.634075,-0.002676,0.006647,7,8,15
-recall,logistic_regression,random_forest,0.788629,0.782163,0.006466,0.013465,10,3,15
-precision,logistic_regression,random_forest,0.526787,0.533674,-0.006887,0.011671,5,10,15
-accuracy,logistic_regression,random_forest,0.755770,0.760443,-0.004674,0.008355,5,9,15
+metric,model_a,model_b,mean_a,mean_b,mean_difference,std_difference,folds_a_higher,folds_b_higher,n_folds,corrected_t,corrected_p_value
+roc_auc,logistic_regression,random_forest,0.845510,0.848201,-0.002691,0.002895,3,12,15,-1.651620,0.120856
+average_precision,logistic_regression,random_forest,0.660083,0.662485,-0.002403,0.005287,5,10,15,-0.807690,0.432779
+f1,logistic_regression,random_forest,0.631399,0.634075,-0.002676,0.006647,7,8,15,-0.715536,0.486041
+recall,logistic_regression,random_forest,0.788629,0.782163,0.006466,0.013465,10,3,15,0.853337,0.407836
+precision,logistic_regression,random_forest,0.526787,0.533674,-0.006887,0.011671,5,10,15,-1.048584,0.312135
+accuracy,logistic_regression,random_forest,0.755770,0.760443,-0.004674,0.008355,5,9,15,-0.994017,0.337085

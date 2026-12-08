@@ -7,6 +7,8 @@ zero; otherwise the report says the test set cannot separate the models.
 """
 from __future__ import annotations
 
+import json
+
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -294,6 +296,26 @@ def render_evaluation_report(run: EvaluationRun, paths: Mapping[str, Path]) -> s
             *_table(["Model", "ROC-AUC (train OOF)", "ROC-AUC (test)", "PR-AUC (train OOF)", "PR-AUC (test)"], rows),
             "",
         ]
+
+    training_record = config.reports_dir / "metrics" / "training_run.json"
+    if training_record.is_file():
+        trained = json.loads(training_record.read_text(encoding="utf-8")).get("models", {})
+        rows = [[_name(name), f"{t['train_roc_auc_in_sample']:.3f}", f"{t['comparison_cv']['roc_auc']['mean']:.3f}",
+                 f"{run.models[name].test_metrics[DEFAULT]['roc_auc']:.3f}",
+                 f"{t['train_roc_auc_in_sample'] - t['comparison_cv']['roc_auc']['mean']:+.3f}",
+                 f"{run.models[name].test_metrics[DEFAULT]['roc_auc'] - t['comparison_cv']['roc_auc']['mean']:+.3f}"]
+                for name, t in trained.items() if name in run.models and "comparison_cv" in t]
+        if rows:
+            lines += [
+                "### 3.8 Generalisation (ROC-AUC: training rows, cross-validation, test)",
+                "",
+                *_table(["Model", "In-sample (train)", "CV (train)", "Test", "Train − CV", "Test − CV"], rows),
+                "",
+                "The in-sample score is optimistic by construction (the model has seen those rows); a gap there "
+                "is memorisation. Generalisation is judged by *Test − CV*: a value near zero means the "
+                "cross-validated estimate held on customers the model never saw.",
+                "",
+            ]
 
     lines += [
         "## 4. Business interpretation",

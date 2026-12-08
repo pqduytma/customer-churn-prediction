@@ -50,6 +50,9 @@ the training order:
 * numbers that are possible but **outside the training range** are scored and
   listed in ``out_of_range_features`` and logged: the model never saw such
   values, so the score is an extrapolation;
+* category labels that differ from a training label only in case, spacing or
+  number format ("month-to-month", "Two  year", SeniorCitizen "1.0") are mapped
+  to the training spelling;
 * **unseen** categories (e.g. a new payment method) are allowed: the one-hot
   encoder maps them to an all-zero block. They are listed in
   ``unseen_categories`` and logged, because such predictions are less reliable.
@@ -380,6 +383,38 @@ def _as_category(value: Any) -> str | None:
     return None
 
 
+def _label_key(text: str) -> str:
+    """Case- and spacing-insensitive form of a category label: "  month-to-MONTH " -> "month-to-month"."""
+    return " ".join(text.split()).casefold()
+
+
+def _whole_number_text(text: str) -> str:
+    """ "1.0" -> "1", so a 0/1 flag written as a float string reaches its alias; other text unchanged."""
+    try:
+        number = float(text)
+    except ValueError:
+        return text
+    return str(int(number)) if math.isfinite(number) and number.is_integer() else text
+
+
+def canonical_category(text: str, aliases: Mapping[str, str], known: Sequence[str]) -> str:
+    """Map a stripped label to the spelling seen in training when only case, spacing or number format differ.
+
+    Exact training labels and aliases win; then a whole number written as a float ("1.0") is
+    tried against the aliases; then a case/spacing-insensitive match against the known levels.
+    Anything else is returned unchanged and reported as an unseen category.
+    """
+    if text in known:
+        return text
+    if text in aliases:
+        return aliases[text]
+    number_text = _whole_number_text(text)
+    if number_text in aliases:
+        return aliases[number_text]
+    by_key = {_label_key(level): level for level in known}
+    return by_key.get(_label_key(text), text)
+
+
 def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
     """Turn raw customer records into the exact training feature frame, or raise :class:`InvalidInputError`.
 
@@ -432,6 +467,7 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
             features[column] = pd.Series(values, index=frame.index, dtype="float64")
         else:
             aliases = bundle["value_aliases"].get(column, {})
+            levels = bundle["known_categories"].get(column, [])
             values = []
             for label, value in raw.items():
                 if _is_missing(value):
@@ -442,7 +478,7 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
                     problems.append(f"row {label!r}: {column}={value!r} is not a category label")
                     values.append(np.nan)
                 else:
-                    values.append(aliases.get(text, text))
+                    values.append(canonical_category(text, aliases, levels))
             features[column] = pd.Series(values, index=frame.index, dtype="object")
 
     # Same rule as cleaning (src/data/clean_data.py): not billed yet, so the total is truly 0.

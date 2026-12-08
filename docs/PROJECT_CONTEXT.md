@@ -46,7 +46,7 @@ Docs-only commits:
 
 The working tree was clean after `c871a92`; this review's edits come after it.
 
-Test suite after the Milestone 8 fixes: **403 passed, 0 failed, 0 skipped** in 234 s, 96% line coverage of `src/`. After Milestone 7: 357 passed, 96%.
+Test suite after the Milestone 8 fixes: **434 passed, 0 failed, 0 skipped** in 249 s, 96% line coverage of `src/`. After Milestone 7: 357 passed, 96%.
 Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `3d3f0b3`.
 
 ### Progress so far, in one paragraph per milestone
@@ -175,8 +175,10 @@ src/features/feature_engineering.py  ChurnFeatureEngineer + ENGINEERED_FEATURES 
 src/features/preprocessing.py  build_preprocessor (ColumnTransformer), build_feature_pipeline
 src/visualization/eda.py       churn_rate_by, cramers_v, tenure_bands, plot_* helpers, palette
 src/models/train.py            candidate_grid, build_model_pipeline, cross_validate_pipelines, select_candidate,
-                               paired_differences, run_training, save_training_outputs, main (--package);
-                               M6: build_model_bundle, save_model, model_metadata, package_selected_model
+                               paired_differences (+ corrected_resampled_t_test), run_training,
+                               save_training_outputs, main (--package delegates to persistence)
+src/models/persistence.py      M6/M8: build_model_bundle, save_model, model_metadata, package_selected_model,
+                               ProvenanceError, package_main
 src/models/training_report.py  render/write reports/model_training_report.md
 src/models/evaluate.py         classification_metrics, threshold_curve, select_threshold, out_of_fold_probabilities,
                                bootstrap_metrics, decide, run_evaluation, plot_*, save_evaluation_outputs, main
@@ -188,7 +190,7 @@ scripts/                       download_data, investigate_data, clean_data, prep
                                evaluate_models, package_model, predict (thin wrappers around src/)
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
-tests/                         403 tests: one file per area + test_integration.py (end-to-end workflow);
+tests/                         434 tests: one file per area + test_integration.py (end-to-end workflow);
                                conftest builds a synthetic raw frame from the real schema
 reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
                                model_training_report.md, model_evaluation_report.md,
@@ -207,9 +209,9 @@ reports/metrics/               M4: search_<model>.csv, cv_fold_scores.csv, cv_su
                                oof_threshold_curves.csv, evaluation_run.json
 ```
 
-Tests per file: `test_model_persistence` 189, `test_integration` 14, `test_preprocessing` 37, `test_evaluation` 42, `test_training` 35, `test_data_validation` 25,
-`test_clean_data` 16, `test_load_data` 13, `test_prepare_data` 11,
-`test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5.
+Tests per file: `test_model_persistence` 205, `test_evaluation` 43, `test_training` 38, `test_preprocessing` 37, `test_data_validation` 25,
+`test_load_data` 17, `test_clean_data` 16, `test_prepare_data` 14, `test_integration` 14,
+`test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5, `test_download_data` 4.
 
 ## 5. The data
 
@@ -427,8 +429,15 @@ is_churn_risk = proba >= threshold
     byte-identical; `evaluation_run.json` and the evaluation report only gained the new entries.
   - Not verified: the CI workflow has not run on GitHub (no remote), and the lock file was produced on
     Windows (`pywinpty` is marked Windows-only).
-  - Open: the Low findings (audit §10); the old local path is still in earlier commits' history;
-    calibration, a non-pickle format and a fairness review remain future work.
+  - Low findings fixed after that (audit §14): L2 category labels normalised to the training spelling;
+    L3 generalisation table in the evaluation report (§3.8); L4 the training report says when the
+    tie-breaker chose; L5 packaging moved to `src/models/persistence.py`; L6 atomic sidecar, mandatory
+    `data.sha256`, no `.part` leftovers; L8 split CSV hashes in the manifest, checked by `load_split`;
+    L10 corrected resampled t-test in the CV comparison (all p > 0.1). The pipeline was re-run end to
+    end: both model files byte-identical, scores unchanged, only fit times differ.
+  - Open: **L9** (rename the `src` package) is the owner's decision, because the layout is an owner
+    requirement; the old local path is still in earlier commits' history; calibration, a non-pickle
+    format and a fairness review remain future work.
 - **Housekeeping:**
   - `.gitattributes` (`* text=auto`) added for the LF/CRLF warnings.
   - `src` is an unusual name for an installed package. It follows the owner's

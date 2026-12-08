@@ -120,6 +120,32 @@ class TestSavedSplit:
         with pytest.raises(SplitIntegrityError):
             load_split("train", tmp_config)
 
+    def test_edited_content_is_rejected(self, prepared, tmp_config):
+        """Audit finding L8: same rows and IDs, one label flipped, is still detected."""
+        paths = save_split(prepared, tmp_config)
+        frame = pd.read_csv(paths["train"], keep_default_na=False)
+        frame.loc[0, "Churn"] = 1 - frame.loc[0, "Churn"]
+        frame.to_csv(paths["train"], index=False, lineterminator="\n")
+        with pytest.raises(SplitIntegrityError, match="modified after the split was frozen"):
+            load_split("train", tmp_config)
+
+    def test_manifest_records_file_hashes(self, prepared, tmp_config):
+        from src.data.load_data import file_sha256
+
+        paths = save_split(prepared, tmp_config)
+        manifest = json.loads(paths["manifest"].read_text(encoding="utf-8"))
+        for name in ("train", "test"):
+            assert manifest["splits"][name]["file_sha256"] == file_sha256(paths[name])
+        assert b"\r\n" not in paths["train"].read_bytes()   # same bytes, so same hash, on every OS
+
+    def test_manifest_without_file_hashes_asks_for_a_refreeze(self, prepared, tmp_config):
+        paths = save_split(prepared, tmp_config)
+        manifest = json.loads(paths["manifest"].read_text(encoding="utf-8"))
+        del manifest["splits"]["train"]["file_sha256"]
+        paths["manifest"].write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(SplitIntegrityError, match="prepare_data.py"):
+            load_split("train", tmp_config)
+
     def test_missing_manifest_points_to_the_script(self, tmp_config):
         with pytest.raises(FileNotFoundError, match="prepare_data.py"):
             load_split("train", tmp_config)

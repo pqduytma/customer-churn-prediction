@@ -7,6 +7,10 @@ class balance and a fingerprint of each split's customer IDs). From then on,
 every later milestone reads the *same* split through ``load_split``. The split
 is decided once and is never re-drawn by a training script.
 
+Integrity: the manifest also records each CSV's SHA-256, so ``load_split``
+refuses a file whose content (features or labels) was edited after the split
+was frozen, not only one with different rows.
+
 Test-set isolation: ``load_split("test")`` refuses unless the caller passes
 ``final_evaluation=True``. Model selection, tuning and feature selection use
 the training split (with cross-validation) only.
@@ -76,9 +80,12 @@ def prepare_train_test(config: ProjectConfig | None = None) -> PreparedData:
     )
 
 
-def build_manifest(prepared: PreparedData, config: ProjectConfig) -> dict:
+def build_manifest(prepared: PreparedData, config: ProjectConfig,
+                   file_hashes: dict[str, str] | None = None) -> dict:
+    """Sizes, class balance and fingerprints of the split; ``file_hashes`` adds each CSV's SHA-256."""
     split = prepared.split
-    return {
+    file_hashes = file_hashes or {}
+    manifest = {
         "raw_data_sha256": file_sha256(config.raw_data_path),
         "test_size": config.test_size,
         "random_seed": config.random_seed,
@@ -90,6 +97,7 @@ def build_manifest(prepared: PreparedData, config: ProjectConfig) -> dict:
                 "churned": int(y.sum()),
                 "churn_rate": round(float(y.mean()), 6),
                 "customer_ids_sha256": ids_fingerprint(ids),
+                **({"file_sha256": file_hashes[name]} if name in file_hashes else {}),
             }
             for name, X, y, ids in (
                 ("train", split.X_train, split.y_train, prepared.train_ids),
@@ -97,6 +105,7 @@ def build_manifest(prepared: PreparedData, config: ProjectConfig) -> dict:
             )
         },
     }
+    return manifest
 
 
 def save_split(prepared: PreparedData, config: ProjectConfig | None = None) -> dict[str, Path]:
@@ -112,9 +121,12 @@ def save_split(prepared: PreparedData, config: ProjectConfig | None = None) -> d
     ):
         frame = pd.concat([ids, X, y], axis=1)
         paths[name] = out_dir / SPLIT_FILES[name]
-        frame.to_csv(paths[name], index=False)
+        # "\n" on every platform, so the file hash in the manifest does not depend on the OS.
+        frame.to_csv(paths[name], index=False, lineterminator="\n")
+    file_hashes = {name: file_sha256(paths[name]) for name in SPLIT_FILES}
     paths["manifest"] = out_dir / MANIFEST_FILE
-    paths["manifest"].write_text(json.dumps(build_manifest(prepared, config), indent=2) + "\n", encoding="utf-8")
+    manifest = build_manifest(prepared, config, file_hashes)
+    paths["manifest"].write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return paths
 
 
@@ -145,12 +157,25 @@ def load_split(
         raise FileNotFoundError(f"{manifest_path} not found. Run `python scripts/prepare_data.py` first.")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    frame = pd.read_csv(directory / SPLIT_FILES[name], keep_default_na=False, na_values=[""])
+    expected = manifest["splits"][name]
+    path = directory / SPLIT_FILES[name]
+    if "file_sha256" not in expected:
+        raise SplitIntegrityError(
+            f"{manifest_path.name} has no file hash for the {name} split (written before Milestone 8). "
+            "Run `python scripts/prepare_data.py` to re-freeze it; the split itself does not change."
+        )
+    actual_hash = file_sha256(path)
+    if actual_hash != expected["file_sha256"]:
+        raise SplitIntegrityError(
+            f"{path.name} was modified after the split was frozen: SHA-256 {actual_hash[:12]}... vs "
+            f"{expected['file_sha256'][:12]}... in {manifest_path.name}"
+        )
+
+    frame = pd.read_csv(path, keep_default_na=False, na_values=[""])
     ids = frame[schema.identifier_column].astype(str)
     X = frame[manifest["feature_columns"]]
     y = frame[schema.target_column].astype("int64")
 
-    expected = manifest["splits"][name]
     actual = {"rows": len(frame), "customer_ids_sha256": ids_fingerprint(ids)}
     if actual["rows"] != expected["rows"] or actual["customer_ids_sha256"] != expected["customer_ids_sha256"]:
         raise SplitIntegrityError(f"{name} split does not match {manifest_path.name}: {actual} vs {expected}")

@@ -406,3 +406,21 @@ def test_outputs_figures_and_report(run, small_config):
         assert f"**{question}. " in report
     assert "](figures/confusion_matrix.png)" in report
     assert render_evaluation_report(run, paths) == report
+    assert "### 3.8 Generalisation" not in report   # no training record in this folder
+
+
+def test_report_shows_generalisation_when_the_training_record_exists(run, small_config):
+    """Audit finding L3: in-sample, CV and test ROC-AUC side by side."""
+    record = {"models": {name: {"train_roc_auc_in_sample": 0.95, "comparison_cv": {"roc_auc": {"mean": 0.80}}}
+                         for name in run.models}}
+    metrics_dir = small_config.reports_dir / "metrics"
+    metrics_dir.mkdir(parents=True, exist_ok=True)
+    (metrics_dir / "training_run.json").write_text(json.dumps(record), encoding="utf-8")
+    try:
+        report = render_evaluation_report(run, save_evaluation_outputs(run))
+    finally:
+        (metrics_dir / "training_run.json").unlink()
+    assert "### 3.8 Generalisation" in report
+    name = next(iter(run.models))
+    test_auc = run.models[name].test_metrics[DEFAULT]["roc_auc"]
+    assert f"| 0.950 | 0.800 | {test_auc:.3f} | +0.150 | {test_auc - 0.80:+.3f} |" in report

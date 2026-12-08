@@ -345,6 +345,14 @@ def _parse_inference(section: dict[str, Any], evaluation: EvaluationConfig, sche
     )
 
 
+def _parse_sha256(value: Any) -> str:
+    """The pinned dataset hash is mandatory: without it a changed upstream file would go unnoticed."""
+    text = str(value or "").strip().lower()
+    if len(text) != 64 or any(c not in "0123456789abcdef" for c in text):
+        raise ConfigError("data.sha256 must be the 64-character hex SHA-256 of the raw dataset")
+    return text
+
+
 def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROOT) -> ProjectConfig:
     """Read and validate a config file. Relative paths are resolved against ``root``."""
     path = Path(path)
@@ -411,7 +419,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         raw_data_path=root / _require(data, "raw_path", "data"),
         processed_data_dir=root / _require(data, "processed_dir", "data"),
         data_source_url=_require(data, "source_url", "data"),
-        data_sha256=str(data.get("sha256") or ""),
+        data_sha256=_parse_sha256(data.get("sha256")),
         reports_dir=root / _require(reports, "dir", "reports"),
         figures_dir=root / _require(reports, "figures_dir", "reports"),
         models_dir=root / _require(models, "dir", "models"),

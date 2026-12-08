@@ -38,7 +38,8 @@ from src.features.preprocessing import build_feature_pipeline
 from src.models.evaluate import SELECTED, EvaluationRun, run_evaluation, save_evaluation_outputs
 from src.models.evaluation_report import write_evaluation_report
 from src.models.predict import load_model, metadata_path, predict
-from src.models.train import TrainingRun, package_selected_model, run_training, save_training_outputs
+from src.models.persistence import package_selected_model
+from src.models.train import TrainingRun, run_training, save_training_outputs
 from src.models.training_report import write_training_report
 
 pytestmark = pytest.mark.integration

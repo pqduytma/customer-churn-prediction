@@ -37,16 +37,16 @@ from src.models.predict import (
     prepare_input,
     validate_model,
 )
-from src.models.train import (
-    Candidate,
+import src.models.persistence as persistence_module
+from src.models.persistence import (
     ProvenanceError,
     build_model_bundle,
-    build_model_pipeline,
     known_categories,
     model_metadata,
     package_selected_model,
     save_model,
 )
+from src.models.train import Candidate, build_model_pipeline
 
 LEVELS = {
     "gender": ["Female", "Male"],
@@ -303,6 +303,23 @@ class TestIntegrityChecks:
         assert load_model(saved, config, expected_sha256=digest)["threshold"] == 0.5
 
 
+class TestAtomicSave:
+    def test_no_temporary_files_are_left(self, saved):
+        assert sorted(p.name for p in saved.parent.iterdir()) == ["churn_model.joblib", "churn_model.json"]
+
+    def test_a_failed_save_never_leaves_a_loadable_stale_pair(self, bundle, saved, config, monkeypatch):
+        """Audit finding L6: the old sidecar is removed before the new artifact is written."""
+        def failing_dump(*args, **kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(persistence_module.joblib, "dump", failing_dump)
+        with pytest.raises(OSError, match="disk full"):
+            save_model(bundle, saved, config)
+        assert not metadata_path(saved).exists()
+        with pytest.raises(ModelIntegrityError):
+            load_model(saved, config)
+
+
 class TestValidateModel:
     def test_accepts_the_bundle(self, bundle, config):
         validate_model(bundle, config.schema)
@@ -441,6 +458,29 @@ class TestInputCleaning:
         scores = {value: predict({**customer, "SeniorCitizen": value}, bundle)["churn_score"].iloc[0]
                   for value in (1, "1", 1.0, "Yes")}
         assert len(set(scores.values())) == 1
+
+    @pytest.mark.parametrize(
+        ("change", "expected"),
+        [
+            ({"Contract": "month-to-month"}, {"Contract": "Month-to-month"}),
+            ({"Contract": "  TWO   year "}, {"Contract": "Two year"}),
+            ({"PaymentMethod": "electronic CHECK"}, {"PaymentMethod": "Electronic check"}),
+            ({"SeniorCitizen": "1.0"}, {"SeniorCitizen": "Yes"}),
+            ({"SeniorCitizen": "yes"}, {"SeniorCitizen": "Yes"}),
+        ],
+    )
+    def test_case_spacing_and_number_format_map_to_the_training_label(self, bundle, customer, change, expected):
+        """Audit finding L2: these used to become unseen categories and change the score."""
+        prepared = prepare_input({**customer, **change}, bundle)
+        for column, label in expected.items():
+            assert prepared.features[column].iloc[0] == label
+        assert prepared.unseen == [{}]
+        assert predict({**customer, **change}, bundle)["churn_score"].iloc[0] == \
+            predict({**customer, **expected}, bundle)["churn_score"].iloc[0]
+
+    def test_a_genuinely_new_label_is_still_unseen(self, bundle, customer):
+        prepared = prepare_input({**customer, "Contract": "month to month"}, bundle)
+        assert prepared.unseen == [{"Contract": "month to month"}]
 
     def test_numbers_given_as_text(self, bundle, customer):
         as_text = {**customer, "tenure": "5", "MonthlyCharges": " 85.5 "}
@@ -625,8 +665,8 @@ class TestPackageSelectedModel:
     def test_train_command_with_package_flag(self, project, training_data, monkeypatch, capsys):
         X, _, ids = training_data
         import src.models.train as train_module
-        monkeypatch.setattr(train_module, "get_config", lambda: project)
-        monkeypatch.setattr(train_module, "load_split", lambda name, config: (X, None, ids))
+        monkeypatch.setattr(persistence_module, "get_config", lambda: project)
+        monkeypatch.setattr(persistence_module, "load_split", lambda name, config: (X, None, ids))
         assert train_module.main(["--package"]) == 0
         out = capsys.readouterr().out
         assert "Packaged random_forest with threshold 0.42" in out

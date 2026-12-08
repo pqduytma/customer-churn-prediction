@@ -23,14 +23,21 @@ TIMEOUT_SECONDS = 60
 
 def download(url: str, destination: Path, expected_sha256: str) -> str:
     """Download to a temporary file, check the hash, then move it into place."""
+    if not expected_sha256:
+        raise ValueError("an expected SHA-256 is required: a download is never accepted unverified")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False, suffix=".part") as tmp:
         tmp_path = Path(tmp.name)
-        with urllib.request.urlopen(url, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 (https URL from config)
+    try:
+        with tmp_path.open("wb") as out, \
+                urllib.request.urlopen(url, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 (https URL from config)
             for chunk in iter(lambda: response.read(1 << 16), b""):
-                tmp.write(chunk)
+                out.write(chunk)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)   # a failed download leaves no .part file behind
+        raise
     actual = file_sha256(tmp_path)
-    if expected_sha256 and actual != expected_sha256:
+    if actual != expected_sha256:
         tmp_path.unlink()
         raise RuntimeError(
             f"Checksum mismatch for {url}: expected {expected_sha256}, got {actual}. "
@@ -49,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if destination.exists() and not args.force:
         actual = file_sha256(destination)
-        if config.data_sha256 and actual != config.data_sha256:
+        if actual != config.data_sha256:
             print(f"{destination} exists but its SHA-256 is {actual}, expected "
                   f"{config.data_sha256}. Re-run with --force.", file=sys.stderr)
             return 1
@@ -58,9 +65,6 @@ def main(argv: list[str] | None = None) -> int:
 
     actual = download(config.data_source_url, destination, config.data_sha256)
     print(f"Downloaded {destination} ({destination.stat().st_size} bytes, sha256 {actual})")
-    if not config.data_sha256:
-        print("No expected checksum configured: set data.sha256 in configs/config.yaml "
-              "to the value above.", file=sys.stderr)
     return 0
 
 

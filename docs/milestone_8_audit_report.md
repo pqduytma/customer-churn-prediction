@@ -299,3 +299,32 @@ before the first push. CI has not run.
 **Status after the fixes:** PASS WITH OBSERVATIONS. No Critical, High or Medium
 finding remains open in the code. M5 is implemented but stays unverified until
 the workflow has run on GitHub.
+
+## 14. Resolution of the Low findings
+
+The owner asked for the remaining Low findings to be fixed (L1 was already
+fixed in §13). Every result below comes from executed code.
+
+| ID | Status | Fix | Verified by |
+|---|---|---|---|
+| L2 | fixed | `predict.canonical_category` maps a label that differs from a training label only in case, spacing or number format to the training spelling: `month-to-month` → `Month-to-month`, `  TWO   year ` → `Two year`, SeniorCitizen `1.0`/`yes` → `Yes`. A genuinely different label (`month to month`) is still reported as unseen. | `test_case_spacing_and_number_format_map_to_the_training_label` (5 cases), `test_a_genuinely_new_label_is_still_unseen` |
+| L3 | fixed | The evaluation report has a new §3.8 that puts in-sample, CV and test ROC-AUC side by side: RF 0.885 / 0.848 / 0.843 (train − CV +0.037, test − CV −0.005); LR 0.849 / 0.846 / 0.840. The training report explains how to read the gap. No hyperparameter was changed: the test result already shows the CV estimate holds. | `test_report_shows_generalisation_when_the_training_record_exists` |
+| L4 | fixed | When the tie-breaker, not ROC-AUC, picks the candidate, the training report now says so explicitly. This is the case for both models: 16 of 16 LR candidates and 169 of 216 RF candidates were tied. | training report §2–3 |
+| L5 | fixed | Packaging (`build_model_bundle`, `save_model`, `package_selected_model`, `ProvenanceError`) moved from `train.py` (738 → 535 lines) to `src/models/persistence.py`. `python -m src.models.train --package` and `scripts/package_model.py` still work. | the whole persistence suite, now importing from `persistence` |
+| L6 | fixed | (a) The old sidecar is deleted before the artifact is written, and the new one is written atomically, so a failed save can never leave a loadable pair with a stale hash. (b) `data.sha256` is mandatory and validated in the config, and `download()` refuses an empty hash. (c) A failed download removes its `.part` file. | `TestAtomicSave`, `test_dataset_hash_is_mandatory` (4 cases), new `tests/test_download_data.py` (4 tests, network mocked) |
+| L7 | fixed in §13 | The README status line was updated in `15ef9c4`. | – |
+| L8 | fixed | The manifest records each split CSV's SHA-256, and `load_split` refuses an edited file (for example one flipped label) or a manifest without hashes. The CSVs are written with `\n` line endings so the hash is the same on every OS. | `test_edited_content_is_rejected`, `test_manifest_records_file_hashes`, `test_manifest_without_file_hashes_asks_for_a_refreeze` |
+| L9 | **open, owner decision** | Renaming the `src` package conflicts with the file layout the owner required (recorded in `PROJECT_CONTEXT.md`), so it was not changed. | – |
+| L10 | fixed | `paired_differences` adds Nadeau and Bengio's corrected resampled t-test, which the training report shows. Results for LR − RF over 15 folds: ROC-AUC t = −1.65, p = 0.121; PR-AUC t = −0.81, p = 0.433; every metric has p > 0.1, which confirms "no winner" from cross-validation. The evaluation report already stated that the bootstrap covers test-sampling noise only. | `test_corrected_t_test_matches_the_formula`, `test_corrected_t_test_is_nan_without_variation`, `test_paired_differences_add_the_corrected_test_only_when_asked` |
+
+**Re-run results.** The whole pipeline was re-run: `prepare_data`, `train_models`, `evaluate_models`, `package_model`.
+- `random_forest.joblib` and `logistic_regression.joblib` are **byte-identical**, so `evaluation_run.json` and every evaluation metric file and figure are unchanged.
+- The training CSVs differ only in the wall-clock `fit_time` / `mean_fit_time` columns, checked column by column. Every score is identical.
+- `split_manifest.json` gained the two file hashes, so `training_run.json` records the new manifest hash. The split itself (rows and IDs) is unchanged.
+- `train.csv`/`test.csv` changed bytes only because of the line endings.
+- `churn_model.joblib` was re-packaged from the same pipeline. Its bytes differ, as re-packaging always does (noted in Milestone 6), but its reference predictions match.
+- Full suite: **434 passed, 0 failed, 0 skipped** in 249 s, 96% line coverage of `src/` (403 before these fixes).
+
+**Status after the fixes:** PASS WITH OBSERVATIONS. No Critical, High or Medium
+finding remains open, and the only open Low finding (L9) is an owner decision.
+CI (M5) is still unverified until the workflow has run on GitHub.

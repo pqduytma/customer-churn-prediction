@@ -23,7 +23,7 @@ Fixed: `solver=lbfgs`, `max_iter=2000`, `random_state=42`. Searched (16 candidat
 
 **Selected:** `engineer_features=True`, `C=0.01`, `class_weight=balanced` (45 model columns).
 
-- Best mean ROC-AUC: 0.8484 (standard error 0.0055). 16 of 16 candidates lie within one standard error, so the folds cannot separate them on ranking quality. Among those, the selected one has the highest mean F1; its ROC-AUC is 0.8456.
+- Best mean ROC-AUC: 0.8484 (standard error 0.0055). 16 of 16 candidates lie within one standard error, so the folds cannot separate them on ranking quality. Among those, the selected one has the highest mean F1; its ROC-AUC is 0.8456. **So the tie-breaker (F1 at the 0.5 threshold), not ROC-AUC, made this choice:** the hyperparameters are weakly identified, and any of the tied candidates would rank customers about as well.
 - Convergence warnings across all 80 fits: **0**.
 
 ### Top candidates by ROC-AUC
@@ -73,7 +73,7 @@ Fixed: `n_jobs=1`, `random_state=42`. Searched (216 candidates):
 
 **Selected:** `engineer_features=False`, `n_estimators=200`, `max_depth=8`, `min_samples_split=2`, `min_samples_leaf=10`, `class_weight=balanced` (46 model columns).
 
-- Best mean ROC-AUC: 0.8487 (standard error 0.0051). 169 of 216 candidates lie within one standard error, so the folds cannot separate them on ranking quality. Among those, the selected one has the highest mean F1; its ROC-AUC is 0.8470.
+- Best mean ROC-AUC: 0.8487 (standard error 0.0051). 169 of 216 candidates lie within one standard error, so the folds cannot separate them on ranking quality. Among those, the selected one has the highest mean F1; its ROC-AUC is 0.8470. **So the tie-breaker (F1 at the 0.5 threshold), not ROC-AUC, made this choice:** the hyperparameters are weakly identified, and any of the tied candidates would rank customers about as well.
 
 ### Top candidates by ROC-AUC
 
@@ -131,21 +131,21 @@ Means over the selection folds. Full table: `reports/metrics/search_random_fores
 
 | Model | ROC-AUC | PR-AUC (AP) | F1 | Recall | Precision | Accuracy | Fit time (s) |
 |---|---|---|---|---|---|---|---|
-| logistic_regression | 0.8455 ± 0.0121 | 0.6601 ± 0.0180 | 0.6314 ± 0.0165 | 0.7886 ± 0.0318 | 0.5268 ± 0.0145 | 0.7558 ± 0.0111 | 0.42 |
-| random_forest | 0.8482 ± 0.0116 | 0.6625 ± 0.0198 | 0.6341 ± 0.0141 | 0.7822 ± 0.0293 | 0.5337 ± 0.0165 | 0.7604 ± 0.0118 | 1.88 |
+| logistic_regression | 0.8455 ± 0.0121 | 0.6601 ± 0.0180 | 0.6314 ± 0.0165 | 0.7886 ± 0.0318 | 0.5268 ± 0.0145 | 0.7558 ± 0.0111 | 0.32 |
+| random_forest | 0.8482 ± 0.0116 | 0.6625 ± 0.0198 | 0.6341 ± 0.0141 | 0.7822 ± 0.0293 | 0.5337 ± 0.0165 | 0.7604 ± 0.0118 | 1.51 |
 
 ### Paired differences (`logistic_regression` − `random_forest`, same folds)
 
-| Metric | Mean difference | SD of difference | Folds `logistic_regression` higher | Folds `random_forest` higher |
-|---|---|---|---|---|
-| ROC-AUC | -0.0027 | 0.0029 | 3/15 | 12/15 |
-| PR-AUC (AP) | -0.0024 | 0.0053 | 5/15 | 10/15 |
-| F1 | -0.0027 | 0.0066 | 7/15 | 8/15 |
-| Recall | +0.0065 | 0.0135 | 10/15 | 3/15 |
-| Precision | -0.0069 | 0.0117 | 5/15 | 10/15 |
-| Accuracy | -0.0047 | 0.0084 | 5/15 | 9/15 |
+| Metric | Mean difference | SD of difference | Folds `logistic_regression` higher | Folds `random_forest` higher | Corrected t | p (corrected) |
+|---|---|---|---|---|---|---|
+| ROC-AUC | -0.0027 | 0.0029 | 3/15 | 12/15 | -1.65 | 0.121 |
+| PR-AUC (AP) | -0.0024 | 0.0053 | 5/15 | 10/15 | -0.81 | 0.433 |
+| F1 | -0.0027 | 0.0066 | 7/15 | 8/15 | -0.72 | 0.486 |
+| Recall | +0.0065 | 0.0135 | 10/15 | 3/15 | +0.85 | 0.408 |
+| Precision | -0.0069 | 0.0117 | 5/15 | 10/15 | -1.05 | 0.312 |
+| Accuracy | -0.0047 | 0.0084 | 5/15 | 9/15 | -0.99 | 0.337 |
 
-How to read this: the folds of repeated CV reuse the same rows, so they are not independent and the fold counts show consistency, not statistical significance. Differences at the default threshold (F1, recall, precision) mostly reflect where each model's probabilities sit relative to 0.5 (for example after class weighting), not ranking quality. No model is declared better here: that decision belongs to the held-out evaluation in Milestone 5.
+How to read this: the folds of repeated CV reuse the same rows, so they are not independent and the fold counts show consistency, not statistical significance. The last two columns are Nadeau and Bengio's corrected resampled t-test, which inflates the variance by the test/train size ratio to allow for that overlap; it is approximate, and with six metrics a p-value near 0.05 is not evidence of a difference. Differences at the default threshold (F1, recall, precision) mostly reflect where each model's probabilities sit relative to 0.5 (for example after class weighting), not ranking quality. No model is declared better here: that decision belongs to the held-out evaluation in Milestone 5.
 
 ## 5. Fit on the whole training split
 
@@ -155,6 +155,8 @@ Each selected pipeline is refitted on all training rows and saved. In-sample ROC
 |---|---|---|---|
 | logistic_regression | 0.8486 | 0.8455 | +0.0031 |
 | random_forest | 0.8854 | 0.8482 | +0.0372 |
+
+A gap that is large next to the fold SD means the model fits noise in its own training rows (deep trees do this by design). What matters is whether the cross-validated score holds on unseen rows: the held-out evaluation (Milestone 5) reports the test score next to these values.
 
 ## Reproducibility
 
