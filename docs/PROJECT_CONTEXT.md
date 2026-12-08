@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after Milestone 7 was approved (not committed yet).*
+*Last updated: 2026-12-08, after Milestone 7 was approved (commit `8688ae5`).*
 
 ---
 
@@ -35,7 +35,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 4. Logistic Regression and Random Forest training | approved | `2582f2d` | `docs/milestone_4_report.md`, `reports/model_training_report.md` |
 | 5. Model evaluation and comparison | approved | `e823f0f` | `docs/milestone_5_report.md`, `reports/model_evaluation_report.md` |
 | 6. Model persistence and inference | approved | `42f82cc` | `docs/milestone_6_report.md` |
-| 7. Automated testing and documentation | approved | – (uncommitted) | `docs/milestone_7_report.md`, `README.md` |
+| 7. Automated testing and documentation | approved | `8688ae5` | `docs/milestone_7_report.md`, `README.md` |
 | 8. Final project audit | **next**, not started | – | – |
 
 Docs-only commits: `7965ba1` added this file; `1066239` and `33265a1` recorded the
