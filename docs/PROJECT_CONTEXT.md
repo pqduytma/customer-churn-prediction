@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after Milestone 4 was approved (not yet committed).*
+*Last updated: 2026-12-08, after Milestone 4 was approved (commit `2582f2d`).*
 
 ---
 
@@ -32,7 +32,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 1. Project initialisation and dataset investigation | approved | `a0e3416`, restructured in `90bfe08` |
 | 2. Data cleaning, preprocessing and EDA | approved | `0c98c3c` |
 | 3. Feature engineering and leakage prevention | approved | `3d3f0b3` |
-| 4. Logistic Regression and Random Forest training | **approved** | not committed yet |
+| 4. Logistic Regression and Random Forest training | **approved** | `2582f2d` |
 | 5. Model evaluation and comparison | **next**, not started | – |
 | 6. Model persistence and inference | pending | – |
 | 7. Automated testing and documentation | pending | – |
@@ -295,7 +295,6 @@ proba = models["random_forest"].predict_proba(X_test)[:, 1]
   `models/`, reload it, and add a prediction entry point for new customers
   (it must handle unseen categories).
 - **Housekeeping:**
-  - Milestone 4 is approved but not committed yet.
   - LF/CRLF warnings on commit are cosmetic; a `.gitattributes` would silence them.
   - Package versions are ranges; an exact lock file is optional.
   - `src` is an unusual name for an installed package. It follows the owner's
