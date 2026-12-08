@@ -1,0 +1,56 @@
+# Single source of truth for paths, dataset identity, schema and the random seed.
+# Paths are relative to the project root. Quote "Yes"/"No": unquoted, YAML reads
+# them as booleans.
+
+project:
+  random_seed: 42
+
+data:
+  raw_path: data/raw/Telco-Customer-Churn.csv
+  processed_dir: data/processed
+  source_url: https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv
+  # SHA-256 of the file this project was built against; download_data.py rejects any other.
+  sha256: 16320c9c1ec72448db59aa0a26a0b95401046bef5d02fd3aeb906448e3055e91
+
+reports:
+  dir: reports
+  figures_dir: reports/figures
+
+models:
+  dir: models
+
+schema:
+  # One row per customer. Unique per row, so it carries no generalisable signal:
+  # it is kept for traceability and never used as a feature.
+  identifier_column: customerID
+
+  target_column: Churn
+  target_positive_label: "Yes"   # encoded as 1 (churned)
+  target_negative_label: "No"    # encoded as 0 (retained)
+
+  # Continuous quantities. TotalCharges arrives as text (blank for new customers)
+  # and is converted in preprocessing, not at load time.
+  numerical_features:
+    - tenure
+    - MonthlyCharges
+    - TotalCharges
+
+  # Discrete answers. SeniorCitizen is stored as 0/1 but is a yes/no flag, so it
+  # is categorical, not a quantity.
+  categorical_features:
+    - gender
+    - SeniorCitizen
+    - Partner
+    - Dependents
+    - PhoneService
+    - MultipleLines
+    - InternetService
+    - OnlineSecurity
+    - OnlineBackup
+    - DeviceProtection
+    - TechSupport
+    - StreamingTV
+    - StreamingMovies
+    - Contract
+    - PaperlessBilling
+    - PaymentMethod

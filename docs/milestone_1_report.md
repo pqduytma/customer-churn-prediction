@@ -1,41 +1,50 @@
 # Milestone 1: Project initialization and dataset investigation
 
-## What was built
+## Implementation
 
-- A standalone repository with a `src/` layout. The reusable package `churn` is
-  installed in editable mode, so scripts, notebooks and tests all import the same
-  code.
-- `churn.config` holds every path, the dataset URL, its pinned SHA-256 and
-  `RANDOM_SEED = 42`.
-- `churn.data` covers the raw layer:
-  - `load_raw_data` reads every value as an unmodified string, with no NaN
-    coercion.
-  - `validate_raw_data` checks columns, empty file, duplicated or blank IDs and
-    target values, and reports every problem in one error.
-  - `profile_raw_data` gives per-column unique, blank and numeric-share counts
-    and the target balance.
-- `scripts/download_data.py` downloads the file atomically and rejects it on a
-  checksum mismatch.
-- `scripts/investigate_dataset.py` validates the data and regenerates
-  `reports/dataset_investigation.md`.
-- `notebooks/01_dataset_investigation.ipynb` holds the exploratory checks. It
-  is executed and has its outputs saved.
-
-## Dataset facts (from executed code)
-
-| Fact | Value |
+| Requirement | Where |
 |---|---|
-| Rows × columns | 7,043 × 21 |
-| SHA-256 | `16320c9c…55e91` (970,457 bytes) |
-| Churn = Yes | 1,869 (26.54%) |
-| Duplicate rows / IDs | 0 / 0 |
-| Blank `TotalCharges` | 11, exactly the `tenure == 0` customers |
-| corr(`TotalCharges`, `tenure × MonthlyCharges`) | 0.9996 |
+| Repository structure | see README "Project structure" |
+| Environment | `.venv` (Python 3.12), `requirements.txt`, `pyproject.toml` (editable install of `src`) |
+| `.gitignore` | data files, venv, caches, checkpoints |
+| Dataset download | `scripts/download_data.py`: atomic write, SHA-256 pinned in config |
+| Loading | `src/data/load_data.py`: `na_filter=False`, so blanks stay visible and no NaN is invented |
+| Validation | `src/data/validate_data.py`: errors block the run, warnings are quality issues for M2 |
+| Investigation | `src/data/profile_data.py`, `scripts/investigate_data.py`, `notebooks/01_data_exploration.ipynb` |
+| Config | `configs/config.yaml`, loaded and checked by `src/config.py` |
 
-The full list of findings and their Milestone 2/3 implications is in the last
-cell of the notebook.
+### Column roles
 
-## Tests
+The roles are declared in `configs/config.yaml`.
 
-`pytest --cov=churn` ran 14 tests and all passed, with 100% line coverage of
-`src/churn`. One of them validates the real downloaded file.
+- **Identifier:** `customerID`. It must not appear among the features. The config
+  loader rejects it if it does, and a test covers that.
+- **Target:** `Churn`. Its labels are the quoted strings `"Yes"` and `"No"`; a
+  test guards against YAML reading them as booleans.
+- **Numerical:** `tenure`, `MonthlyCharges` and `TotalCharges`.
+- **Categorical:** the other 16 columns, including `SeniorCitizen`. It is stored
+  as 0/1 but is a yes/no flag.
+
+### Validation rules
+
+**Errors:**
+- the file is empty
+- columns are missing or unexpected
+- a `customerID` is blank or duplicated
+- the target has labels other than Yes/No
+- a numerical column holds non-blank text
+- negative `tenure` or `TotalCharges`
+- `MonthlyCharges` ≤ 0
+- `tenure` is not a whole number
+- exact duplicate rows
+
+**Warnings:**
+- blanks in a numerical column
+- rows that are identical except for the ID
+- leading or trailing whitespace in text values
+
+## Results on the real file
+
+The findings table with evidence and planned actions is in the final cell of
+`notebooks/01_data_exploration.ipynb`. The full profile is in
+`reports/data_investigation.md`.

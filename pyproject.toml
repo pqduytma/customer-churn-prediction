@@ -3,16 +3,18 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "churn"
+name = "customer-churn-prediction"
 version = "0.1.0"
 description = "Customer churn prediction on the IBM Telco Customer Churn dataset"
 readme = "README.md"
 requires-python = ">=3.10"
 
+# The importable package is `src` (src/data/load_data.py -> src.data.load_data).
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["."]
+include = ["src", "src.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra --strict-markers"
-filterwarnings = ["error::DeprecationWarning:churn"]
