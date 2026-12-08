@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
-from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.metrics import average_precision_score, confusion_matrix, roc_auc_score
 from sklearn.model_selection import train_test_split
 
 import src.models.evaluate as evaluate_module
@@ -107,6 +107,32 @@ class TestClassificationMetrics:
     def test_nothing_flagged_gives_zero_precision_without_error(self):
         m = classification_metrics(Y, P, 0.99)
         assert m["predicted_positive"] == 0 and m["precision"] == 0.0 and m["recall"] == 0.0
+
+
+class TestConfusionMatrixAndLabels:
+    def test_counts_form_the_2x2_matrix_over_every_row(self):
+        m = classification_metrics(Y, P, 0.5)
+        matrix = np.array([[m["tn"], m["fp"]], [m["fn"], m["tp"]]])
+        assert matrix.shape == (2, 2)
+        assert matrix.sum() == len(Y)
+        np.testing.assert_array_equal(matrix, confusion_matrix(Y, (P >= 0.5).astype(int), labels=[0, 1]))
+
+    def test_matrix_stays_2x2_when_only_one_class_is_predicted(self):
+        m = classification_metrics(Y, P, 0.95)
+        assert (m["tp"], m["fp"]) == (0, 0)
+        assert m["tn"] + m["fn"] == len(Y)
+
+    def test_churn_1_is_the_positive_class(self):
+        # at 0.65: predicted [1,0,0,1,0,0,0,1] -> tp=2, fn=2, fp=1, tn=3
+        m = classification_metrics(Y, P, 0.65)
+        assert (m["tp"], m["fn"], m["fp"], m["tn"]) == (2, 2, 1, 3)
+        assert m["recall"] == pytest.approx(2 / 4)       # recall of churners, not of retained (3/4)
+        assert m["precision"] == pytest.approx(2 / 3)
+        assert m["roc_auc"] == pytest.approx(roc_auc_score(Y, P))
+
+    def test_labels_must_be_0_1_not_yes_no(self):
+        with pytest.raises(ValueError):
+            classification_metrics(np.where(Y == 1, "Yes", "No"), P, 0.5)
 
 
 class TestThresholds:
@@ -274,6 +300,16 @@ class TestRunEvaluation:
             np.testing.assert_array_equal(run.models[name].test_proba, proba)
             for setting, t in run.models[name].thresholds.items():
                 assert run.models[name].test_metrics[setting] == classification_metrics(y_b, proba, t)
+
+    def test_probabilities_are_valid_and_labels_are_0_1(self, run, stand_in):
+        _, (_, y_test, _) = stand_in
+        assert set(run.y_test.unique()) == {0, 1}
+        for result in run.models.values():
+            assert result.test_proba.shape == (len(y_test),)
+            assert ((result.test_proba >= 0) & (result.test_proba <= 1)).all()
+            for metrics in result.test_metrics.values():
+                assert metrics["tp"] + metrics["fp"] + metrics["fn"] + metrics["tn"] == len(y_test)
+                assert metrics["tp"] + metrics["fn"] == int(y_test.sum())   # positives are the churners
 
     def test_every_model_has_all_threshold_settings(self, run, small_config):
         assert set(run.comparison["model"]) == set(small_config.evaluation.models)

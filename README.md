@@ -1,75 +1,178 @@
 # Customer Churn Prediction
 
-A binary classifier that predicts whether a telecom customer will churn
-(`1` = churned, `0` = retained). It is trained on the
-[IBM Telco Customer Churn](https://github.com/IBM/telco-customer-churn-on-icp4d)
-dataset: 7,043 customers and 21 columns.
+A reproducible binary classifier that predicts whether a telecom customer will
+churn (`1` = churned, `0` = retained). It is built with scikit-learn on the
+IBM Telco Customer Churn dataset. The project covers the full workflow:
+- validated data loading and logged cleaning;
+- a frozen, leakage-audited train/test split;
+- cross-validated model selection and one held-out evaluation;
+- a verified model artifact;
+- a prediction API and command line for new customers.
 
-> **Status: Milestones 1–6 approved.** Next: Milestone 7, automated testing and documentation.
+> **Status:** Milestones 1–7 approved. Milestone 8 (final audit) is next.
+> **Resuming work?** Read [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md) first.
+
+## Contents
+
+1. [Project overview](#1-project-overview)
+2. [Business problem](#2-business-problem)
+3. [Dataset](#3-dataset)
+4. [Technology stack](#4-technology-stack)
+5. [Architecture](#5-architecture)
+6. [Repository structure](#6-repository-structure)
+7. [Environment setup](#7-environment-setup)
+8. [Training](#8-training)
+9. [Evaluation](#9-evaluation)
+10. [Model persistence](#10-model-persistence)
+11. [Example inference](#11-example-inference)
+12. [Evaluation results](#12-evaluation-results)
+13. [Testing](#13-testing)
+14. [Generated reports](#14-generated-reports)
+15. [Limitations](#15-limitations)
+16. [Future improvements](#16-future-improvements)
+
+## 1. Project overview
 
 | Milestone | What it delivered | Reports |
 |---|---|---|
 | 1. Dataset investigation | data profile, schema, validation rules | [milestone 1](docs/milestone_1_report.md), [data investigation](reports/data_investigation.md) |
 | 2. Cleaning, preprocessing, EDA | logged cleaning, train-only EDA, `ColumnTransformer` | [milestone 2](docs/milestone_2_report.md), [data cleaning](reports/data_cleaning.md) |
 | 3. Feature engineering, leakage prevention | frozen split, guarded test set, leakage audit | [milestone 3](docs/milestone_3_report.md), [validation report](reports/data_validation_report.md) |
-| 4. Model training | Logistic Regression + Random Forest selected by train-only CV | [milestone 4](docs/milestone_4_report.md), [training report](reports/model_training_report.md) |
+| 4. Model training | Logistic Regression and Random Forest selected by train-only CV | [milestone 4](docs/milestone_4_report.md), [training report](reports/model_training_report.md) |
 | 5. Evaluation and comparison | one test-set evaluation, thresholds from training data, recommendation | [milestone 5](docs/milestone_5_report.md), [evaluation report](reports/model_evaluation_report.md) |
-| 6. Persistence and inference | one verified artifact (full pipeline + threshold + schema), `predict()` for new customers | [milestone 6](docs/milestone_6_report.md) |
+| 6. Persistence and inference | one verified artifact (full pipeline + threshold + schema), `predict()` | [milestone 6](docs/milestone_6_report.md) |
+| 7. Testing and documentation | requirement-mapped tests, end-to-end integration test, this README | [milestone 7](docs/milestone_7_report.md) |
 
-**Current result (test set, 1,409 customers):** Logistic Regression ROC-AUC 0.840 /
-PR-AUC 0.627, Random Forest ROC-AUC 0.843 / PR-AUC 0.650. Random Forest at
-threshold 0.50 is recommended by a rule fixed before the test run; the evidence
-is weak and the two models are practically equivalent (see the evaluation report).
+Principles the code follows everywhere:
+- Nothing is fitted on test data.
+- Every learned step lives inside one scikit-learn `Pipeline`.
+- Every setting comes from [`configs/config.yaml`](configs/config.yaml).
+- Every source of randomness uses seed 42.
+- Every number in the docs comes from executed code.
 
-**Resuming work?** Start with [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md). It covers the status, decisions, rules and next steps.
+## 2. Business problem
 
-## Project structure
+A subscription business loses revenue whenever a customer leaves, and keeping
+a customer usually costs less than winning a new one. The retention team can
+contact only a limited number of customers, so it needs to know **which current
+customers are most likely to leave** while there is still time to act.
+
+The model answers that question for each customer. It gives a churn score and a
+yes/no flag at a chosen threshold. In this dataset 26.5% of customers churned,
+so accuracy alone misleads: predicting "nobody churns" already scores 73.5%. The
+project therefore judges models by ranking quality (ROC-AUC, PR-AUC) and by
+how many churners they catch (recall) against how many offers are wasted
+(precision).
+
+## 3. Dataset
+
+**Source and attribution.** *Telco Customer Churn* sample data, published by IBM in the
+GitHub repository [IBM/telco-customer-churn-on-icp4d](https://github.com/IBM/telco-customer-churn-on-icp4d)
+(file [`data/Telco-Customer-Churn.csv`](https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv)).
+The repository is released under the **Apache License 2.0** and has been archived
+(read-only) by IBM since 22 July 2024. Its README does not state a separate
+licence or origin for the CSV. The dataset is © IBM and is used here for
+education and non-commercial portfolio work. It is **not redistributed**:
+`scripts/download_data.py` downloads it from the source above and rejects any
+file whose SHA-256 differs from the one pinned in the config
+(`16320c9c…5e91`, 970,457 bytes).
+
+**Content:** 7,043 customers × 21 columns, one row per customer, a single snapshot.
+
+| Role | Columns |
+|---|---|
+| Identifier (never a feature) | `customerID` |
+| Target | `Churn`: `Yes` (1,869, **26.54%**) / `No` (5,174) |
+| Numerical (3) | `tenure` (months), `MonthlyCharges`, `TotalCharges` |
+| Categorical (16) | `gender`, `SeniorCitizen`, `Partner`, `Dependents`, `PhoneService`, `MultipleLines`, `InternetService`, `OnlineSecurity`, `OnlineBackup`, `DeviceProtection`, `TechSupport`, `StreamingTV`, `StreamingMovies`, `Contract`, `PaperlessBilling`, `PaymentMethod` |
+
+**Data quality facts, verified in code:**
+- `TotalCharges` is text because 11 cells are blank. All 11 are customers with
+  `tenure == 0`, so cleaning sets them to 0.0.
+- There are no other missing values, no duplicate rows and no duplicate IDs.
+- 22 rows match another row in every column except the ID. They are distinct
+  customers and are kept.
+- `SeniorCitizen` is stored as 0/1 and is recoded to No/Yes.
+
+Full profile: [`reports/data_investigation.md`](reports/data_investigation.md).
+
+## 4. Technology stack
+
+| Purpose | Tool (version used) |
+|---|---|
+| Language | Python 3.12.10 (3.10+ supported) |
+| Data | pandas 2.3, NumPy 2.5 |
+| Modelling | scikit-learn 1.7.2 (`Pipeline`, `ColumnTransformer`, `LogisticRegression`, `RandomForestClassifier`), SciPy |
+| Persistence | joblib 1.6 |
+| Configuration | PyYAML (`configs/config.yaml` → validated frozen dataclasses in `src/config.py`) |
+| Visualisation | matplotlib, seaborn |
+| Exploration | Jupyter Notebook (executed notebooks, outputs saved) |
+| Testing | pytest 8, pytest-cov |
+
+Version ranges are in [`requirements.txt`](requirements.txt). The model artifact
+records the exact versions it was built with.
+
+## 5. Architecture
 
 ```
-configs/config.yaml        paths, dataset URL + SHA-256, schema (roles of every column), random seed
-src/                       reusable package code (import as `src.…`)
+ IBM CSV (GitHub) ──download_data.py (SHA-256 pinned)──► data/raw/Telco-Customer-Churn.csv
+                                                              │
+        src/data: load_raw_data ─► validate_raw_data ─► clean_raw_data (row-wise, logged)
+                                                              │
+        src/data: split_train_test (stratified 80/20, seed 42) ─► train.csv / test.csv + manifest
+                  leakage audit (10 checks)                     test split guarded: final evaluation only
+                                                              │ training split only
+        src/models/train.py:  Pipeline = [ChurnFeatureEngineer] ─► ColumnTransformer ─► classifier
+                              (impute+scale numerical, impute+one-hot categorical)
+                              CV selection per model ─► paired CV comparison ─► fit on training split
+                                                              │ models/<model>.joblib
+        src/models/evaluate.py: thresholds from out-of-fold TRAINING predictions
+                                ─► one pass over the test split ─► metrics, bootstrap CIs, decision
+                                                              │ reports/metrics/evaluation_run.json
+        src/models/train.py --package: recommended pipeline + threshold + schema (no refit)
+                                ─► models/churn_model.joblib + churn_model.json (SHA-256)
+                                                              │
+        src/models/predict.py: load_model (verify hash ─► unpickle ─► validate)
+                               prepare_input (cleaning rules, schema, checks) ─► predict
+```
+
+Each script is a thin wrapper around a function in `src/`, so the same code is
+used by the scripts, the notebooks and the tests.
+
+## 6. Repository structure
+
+```
+configs/config.yaml        paths, dataset URL + SHA-256, schema, seed, split, preprocessing,
+                           feature engineering, training grid, evaluation rule, inference
+src/                       the package (import as `src.…`)
   config.py                loads and validates configs/config.yaml
-  data/load_data.py        loads the raw CSV as-is (no cleaning, blanks kept visible)
-  data/validate_data.py    schema and data-quality checks -> errors / warnings report
-  data/profile_data.py     dtypes, missing/blank values, duplicates, target, identifier profile
+  data/load_data.py        loads the raw CSV as-is (blanks kept visible), file_sha256
+  data/validate_data.py    raw-data checks (errors / warnings) and the post-split leakage audit
+  data/profile_data.py     column overview, target distribution, duplicates, identifier checks
   data/clean_data.py       logged, row-wise cleaning; features/target split (ID excluded)
   data/split_data.py       stratified, seeded train/test split
-  data/prepare_data.py     builds, freezes and reloads the audited train/test split (test set guarded)
-  features/feature_engineering.py  stateless, documented engineered features (ChurnFeatureEngineer)
-  features/preprocessing.py  build_feature_pipeline: engineer -> impute/scale/one-hot (ColumnTransformer)
-  visualization/eda.py     churn-rate tables, Cramér's V, consistent EDA plots
-  models/train.py          candidate search, CV selection + comparison, fit and save (training split only)
-  models/training_report.py  writes reports/model_training_report.md from a training run
+  data/prepare_data.py     freezes, saves and reloads the split (test split guarded)
+  features/feature_engineering.py  stateless engineered features (ChurnFeatureEngineer)
+  features/preprocessing.py  build_feature_pipeline: engineer -> impute/scale/one-hot
+  visualization/eda.py     churn-rate tables, Cramér's V, consistent plots
+  models/train.py          candidate search, CV selection + comparison, fit, save, package
+  models/training_report.py  writes reports/model_training_report.md
   models/evaluate.py       out-of-fold thresholds, one test-set evaluation, bootstrap, figures
-  models/evaluation_report.py  writes reports/model_evaluation_report.md (incl. business interpretation)
-  models/predict.py        loads + verifies the packaged model, validates input, predicts new customers
-scripts/
-  download_data.py         downloads the dataset and verifies its checksum
-  investigate_data.py      validates + profiles the data, writes reports/data_investigation.md
-  clean_data.py            cleans the data, writes data/processed/ and reports/data_cleaning.md
-  prepare_data.py          freezes the split, runs the leakage audit, writes reports/data_validation_report.md
-  train_models.py          trains and compares the models (same as `python -m src.models.train`)
-  evaluate_models.py       evaluates both models on the test split (same as `python -m src.models.evaluate`)
-  package_model.py         packages the recommended model (same as `python -m src.models.train --package`)
-  predict.py               scores a CSV of customers (same as `python -m src.models.predict`)
-notebooks/
-  01_data_exploration.ipynb   raw-data investigation (executed, outputs saved)
-  02_data_preprocessing.ipynb cleaning, EDA, preprocessing + leakage audit (executed)
-  03_feature_engineering.ipynb feature candidates + train-only cross-validated ablation (executed)
-tests/                     pytest suite (synthetic data + checks on the real file)
-data/raw/                  downloaded CSV (git-ignored)
-data/processed/            cleaned data (git-ignored, rebuilt by scripts/clean_data.py)
-reports/                   generated reports and figures; reports/metrics/ holds the CV results
-models/                    fitted pipelines + churn_model.joblib/.json (git-ignored, rebuilt by the scripts)
-docs/                      milestone reports
+  models/evaluation_report.py  writes reports/model_evaluation_report.md
+  models/predict.py        load + verify + validate the artifact, input checks, predict, CLI
+scripts/                   one command per step (thin wrappers, see sections 7-11)
+notebooks/                 01 exploration, 02 preprocessing/EDA, 03 feature engineering (executed)
+tests/                     pytest suite, one file per module + test_integration.py
+data/raw/, data/processed/ downloaded and derived data (git-ignored; split_manifest.json committed)
+models/                    fitted pipelines and the packaged artifact (git-ignored)
+reports/                   generated reports, figures and metric tables (committed)
+docs/                      milestone reports 1-7 and PROJECT_CONTEXT.md
 ```
 
-Notebooks are for exploration only. Anything reused lives in `src/` and is
-covered by tests.
+## 7. Environment setup
 
-## Setup (Windows PowerShell)
-
-Requires Python 3.10 or later (developed and tested on 3.12). Run from the project folder:
+Windows PowerShell, from the project folder. Requires Python 3.10 or later;
+developed and tested on 3.12.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -94,8 +197,10 @@ pip install -e .
 If activation fails with "running scripts is disabled on this system", allow
 local scripts for your user once:
 `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`.
+On macOS/Linux use `python3 -m venv .venv` and `source .venv/bin/activate`.
 
-## Run the dataset investigation
+Then get and prepare the data. Each command writes the report named in its
+description and exits with code 1 if its checks fail:
 
 ```powershell
 python scripts/download_data.py
@@ -105,155 +210,188 @@ python scripts/download_data.py
 python scripts/investigate_data.py
 ```
 
-The first command downloads `data/raw/Telco-Customer-Churn.csv` and rejects any
-file whose SHA-256 differs from `configs/config.yaml`. The second validates the
-data and writes `reports/data_investigation.md`. It exits with code 1 if
-validation finds errors.
-
-## Clean the data and run the EDA
-
 ```powershell
 python scripts/clean_data.py
 ```
 
 ```powershell
-jupyter nbconvert --to notebook --execute --inplace notebooks/02_data_preprocessing.ipynb
-```
-
-The first writes `data/processed/telco_churn_clean.csv` and the cleaning log
-`reports/data_cleaning.md`. The second re-runs the EDA and regenerates
-`reports/figures/02_*.png`. To re-run the Milestone 1 notebook:
-
-```powershell
-jupyter nbconvert --to notebook --execute --inplace notebooks/01_data_exploration.ipynb
-```
-
-## Prepare the train/test split (run before any modelling)
-
-```powershell
 python scripts/prepare_data.py
 ```
 
-This writes `data/processed/train.csv`, `test.csv` and `split_manifest.json`, then
-runs the leakage audit and writes `reports/data_validation_report.md`. It exits
-with code 1 if any audit check fails. Later code reads the frozen split with
-`load_split("train")`. The test split needs `load_split("test", final_evaluation=True)`.
+1. Downloads the CSV and verifies its SHA-256.
+2. Validates and profiles it; writes `reports/data_investigation.md`.
+3. Cleans it; writes `data/processed/telco_churn_clean.csv` and `reports/data_cleaning.md`.
+4. Freezes the 80/20 split (5,634 / 1,409 rows) with a manifest, runs the
+   leakage audit and writes `reports/data_validation_report.md`.
 
-To re-run the feature investigation, which takes a few minutes:
-
-```powershell
-jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=1200 notebooks/03_feature_engineering.ipynb
-```
-
-## Preprocessing and leakage prevention
-
-- **Cleaning** (`src/data/clean_data.py`) uses only deterministic, row-wise rules:
-  type conversion, `TotalCharges` blank → 0.0 for `tenure == 0`, `SeniorCitizen`
-  0/1 → No/Yes, and target Yes/No → 1/0. No statistic is learned, so it is safe
-  before the split. Every change is logged with a count and a reason, and no
-  record is removed without one.
-- **Split** (`src/data/split_data.py`) is stratified on churn and seeded. EDA uses
-  the training split only.
-- **Preprocessing** (`src/features/preprocessing.py`) is an unfitted
-  `ColumnTransformer`:
-  - numerical features: median imputation, then `StandardScaler`
-  - categorical features: most-frequent imputation, then
-    `OneHotEncoder(handle_unknown="ignore")`
-
-  `build_feature_pipeline()` puts the stateless `ChurnFeatureEngineer` in front
-  (by default `tenure_group`, plus collapsing the redundant "No ... service"
-  levels; see `configs/config.yaml`). Put it first in a `Pipeline` with the model. `fit` on training data learns
-  every statistic; test data and new customers are only transformed. Unseen
-  categories become all-zero columns instead of errors.
-
-## Train the models
+## 8. Training
 
 ```powershell
 python scripts/train_models.py
 ```
 
-Trains Logistic Regression and Random Forest on the **training split only**
-(the test split is never read). For each model it scores every candidate in
-`training.models` of `configs/config.yaml` with stratified 5-fold
-cross-validation, selects one (best mean ROC-AUC; candidates within one
-standard error are tied and the tie goes to the best F1), re-scores the
-selected candidates on identical repeated 5-fold × 3 folds, then refits them on
-all training rows. Takes several minutes on a multi-core machine.
+Same as `python -m src.models.train`. It trains **Logistic Regression** and
+**Random Forest** on the training split only; the test split is never read.
 
-Outputs: `models/*.joblib`, [`reports/metrics/`](reports/metrics/) (per-candidate search tables,
-per-fold scores, summary, paired differences, `training_run.json` with the full
-configuration and package versions) and
-[`reports/model_training_report.md`](reports/model_training_report.md). The
-decisions and their limits are summarised in
-[`docs/milestone_4_report.md`](docs/milestone_4_report.md).
+1. **Selection:** every candidate in `training.models` is scored with stratified
+   5-fold CV: 16 for Logistic Regression and 216 for Random Forest, including
+   with and without engineered features. The best mean ROC-AUC wins.
+   Candidates within one standard error are tied, and the tie goes to the best F1.
+2. **Comparison:** the two selected candidates are re-scored on identical
+   repeated 5-fold × 3 folds, so their scores can be paired.
+3. **Fit:** both are refitted on all 5,634 training rows.
 
-## Evaluate the models on the test set
+It takes about 5 minutes on a 16-core machine (4 min 53 s in the reproducibility run). Outputs:
+- `models/logistic_regression.joblib` and `models/random_forest.joblib`;
+- `reports/metrics/` (search tables, fold scores, summary, paired differences,
+  `training_run.json`);
+- [`reports/model_training_report.md`](reports/model_training_report.md).
+
+Selected models:
+- **Logistic Regression:** `C=0.01`, `class_weight="balanced"`, `tenure_group` feature on.
+- **Random Forest:** 200 trees, `max_depth=8`, `min_samples_leaf=10`,
+  `class_weight="balanced"`, no engineered features.
+
+## 9. Evaluation
 
 ```powershell
 python scripts/evaluate_models.py
 ```
 
-Needs the trained models from `train_models.py`. For each model it first picks a
-decision threshold from **out-of-fold predictions on the training split** (best
-F1; the threshold for ≥80% recall and 0.5 are reported too), and only then
-opens the held-out test split once. It reports accuracy, precision, recall, F1,
-ROC-AUC and PR-AUC with bootstrap intervals, the paired differences between the
-models, and a recommendation from a rule declared in `configs/config.yaml`
-before the test run.
+Same as `python -m src.models.evaluate`; needs the trained models.
 
-Outputs: [`reports/model_evaluation_report.md`](reports/model_evaluation_report.md)
-(with the business interpretation), `reports/metrics/model_comparison.csv`,
-bootstrap and threshold-curve tables, `evaluation_run.json`, and
-`reports/figures/confusion_matrix.png`, `roc_curve.png`,
-`precision_recall_curve.png`, `threshold_analysis.png`. Summary and decision:
-[`docs/milestone_5_report.md`](docs/milestone_5_report.md).
+1. For each model, a decision threshold is chosen from **out-of-fold
+   predictions on the training split**: the best F1 on a 0.05–0.95 grid. The
+   threshold reaching ≥ 80% recall and the default 0.5 are reported too.
+2. Only then is the held-out test split opened, once.
+3. Six metrics are computed at each threshold, with 2,000-resample paired
+   bootstrap intervals.
+4. A model is recommended by a rule declared in the config **before** the test
+   run: higher PR-AUC with a paired interval excluding zero, otherwise the
+   simpler Logistic Regression.
 
-## Package the model and predict for new customers
+Outputs:
+- [`reports/model_evaluation_report.md`](reports/model_evaluation_report.md),
+  which includes the business interpretation;
+- `reports/metrics/model_comparison.csv`, the bootstrap and threshold-curve
+  tables and `evaluation_run.json`;
+- four figures in `reports/figures/`.
+
+The run is deterministic: re-running gives byte-identical metric files.
+
+## 10. Model persistence
 
 ```powershell
 python scripts/package_model.py
 ```
 
+Same as `python -m src.models.train --package`; needs the training and
+evaluation outputs. It **refits nothing**. It bundles the recommended
+pipeline, exactly as evaluated, into one file:
+
+| File | Content |
+|---|---|
+| `models/churn_model.joblib` | the **complete** fitted `Pipeline` (imputers, scaler, one-hot encoder, any engineered features, classifier); the threshold (0.50) and where it came from; the training feature schema and known categories; 5 reference rows with their saved probabilities; the training-data fingerprint and package versions |
+| `models/churn_model.json` | the same metadata as text, the estimator parameters and the artifact's **SHA-256** |
+
+What is packaged is set in `inference:` in `configs/config.yaml`: `model:
+recommended` or a model name, and `threshold: selected | recall_target | default_0.5`.
+
+`load_model()` works in three steps:
+1. It checks the SHA-256 **before unpickling** and refuses a mismatched file
+   or a missing `.json`.
+2. It unpickles the file.
+3. It validates the model: the full pipeline is present and fitted, the
+   classes are 0/1, the threshold is between 0 and 1, the schema equals the
+   config, the scikit-learn version matches, and the reference rows reproduce
+   their saved probabilities.
+
+> **Security:** joblib files are pickles, and loading one can run arbitrary
+> code. Only load artifacts you built or got from a trusted source, and keep
+> `models/` writable only by the training job. The hash check catches
+> corruption and swapped files, not an attacker who can rewrite both files.
+
+## 11. Example inference
+
+Command line: a CSV with the raw dataset columns. `customerID` is optional and
+passed through; `Churn` is ignored if present.
+
 ```powershell
 python scripts/predict.py --input new_customers.csv --output predictions.csv
 ```
 
-Packaging needs the outputs of `train_models.py` and `evaluate_models.py` and
-refits nothing. It writes **`models/churn_model.joblib`**: one file with the
-complete fitted pipeline (imputation, scaling, one-hot encoding, any engineered
-features and the classifier), the decision threshold (0.50, chosen on
-out-of-fold training predictions), and the training feature schema. It also
-writes **`models/churn_model.json`**, with the metadata (model, parameters,
-threshold source, schema, known categories, package versions) and the
-artifact's SHA-256. Which model and threshold are packaged is set in
-`inference:` in `configs/config.yaml`.
+Output of that command on the first 5 customers of the raw file, run in a
+fresh environment (§13):
+
+```
+customerID,churn_probability,churn_prediction,churn_label,threshold,imputed_features,unseen_categories
+7590-VHVEG,0.710275,1,Yes,0.500000,,
+5575-GNVDE,0.106644,0,No,0.500000,,
+3668-QPYBK,0.635145,1,Yes,0.500000,,
+7795-CFOCW,0.087793,0,No,0.500000,,
+9237-HQITU,0.848512,1,Yes,0.500000,,
+```
 
 From Python:
 
 ```python
-from src.models.predict import load_model, predict
+from src.models.predict import load_model, predict_one
 
-model = load_model()                       # verifies SHA-256, unpickles, validates
-predictions = predict(new_customers, model)  # DataFrame, dict or list of dicts
+model = load_model()   # verifies, unpickles and validates models/churn_model.joblib
+predict_one({
+    "gender": "Female", "SeniorCitizen": 0, "Partner": "Yes", "Dependents": "No", "tenure": 5,
+    "PhoneService": "Yes", "MultipleLines": "No", "InternetService": "Fiber optic",
+    "OnlineSecurity": "No", "OnlineBackup": "Yes", "DeviceProtection": "No", "TechSupport": "No",
+    "StreamingTV": "Yes", "StreamingMovies": "No", "Contract": "Month-to-month",
+    "PaperlessBilling": "Yes", "PaymentMethod": "Electronic check",
+    "MonthlyCharges": 85.5, "TotalCharges": "427.5",
+}, model)
+# {'churn_probability': 0.8408763676233161, 'churn_prediction': 1, 'churn_label': 'Yes',
+#  'threshold': 0.5, 'imputed_features': '', 'unseen_categories': ''}
 ```
 
-Input uses the raw dataset columns (`customerID` optional, `Churn` ignored).
-Each result row has `churn_probability`, `churn_prediction` (1 = churn),
-`churn_label`, `threshold`, `imputed_features` and `unseen_categories`.
-- Missing values are imputed with training statistics.
-- Unseen categories are scored and reported.
-- Missing columns and invalid values raise `InvalidInputError`, listing every
-  problem.
+`predict()` takes a DataFrame or a list of dicts and returns one row per
+customer. Input is handled like this:
 
-The probability is a ranking score, not a calibrated frequency. Details:
-[`docs/milestone_6_report.md`](docs/milestone_6_report.md).
+| Input | Behaviour |
+|---|---|
+| a required column is absent | `InvalidInputError` listing every problem |
+| invalid value (text in a number, negative, infinite) | `InvalidInputError` listing every problem |
+| blank / `None` value | filled by the training-fitted imputers, listed in `imputed_features` |
+| blank `TotalCharges` with `tenure == 0` | 0.0, the same rule as cleaning |
+| unseen category | scored (all-zero one-hot block), listed in `unseen_categories` and logged |
 
-> **Security:** joblib files are pickles, and loading one can run arbitrary
-> code. Only load model files you built or received from a trusted source.
-> `load_model` refuses a file whose SHA-256 does not match its `.json` sidecar,
-> before unpickling it.
+## 12. Evaluation results
 
-## Run the tests
+Held-out test split: 1,409 customers, 374 churned. Thresholds were fixed on
+training data first. Values are from
+[`reports/metrics/model_comparison.csv`](reports/metrics/model_comparison.csv),
+with 95% bootstrap intervals in the
+[evaluation report](reports/model_evaluation_report.md).
+
+| Metric | Logistic Regression (t = 0.52) | Random Forest (t = 0.50) |
+|---|---|---|
+| ROC-AUC | 0.840 | 0.843 |
+| PR-AUC (average precision) | 0.627 | **0.650** |
+| Recall (churners caught) | 0.757 (283 of 374) | 0.791 (296 of 374) |
+| Precision | 0.516 | 0.521 |
+| F1 | 0.614 | 0.629 |
+| Accuracy (baseline "nobody churns": 0.735) | 0.747 | 0.752 |
+
+**Decision:** Random Forest at threshold 0.50 is recommended and packaged. Its
+PR-AUC is higher, and the paired bootstrap interval of LR − RF,
+[−0.041, −0.007], excludes zero.
+
+**Caveat:** the evidence is weak. Out of fold on the training data the order
+reverses (PR-AUC 0.658 vs 0.657), and no other metric shows a clear
+difference. The models are practically equivalent; Logistic Regression at
+0.52 is a defensible, more interpretable alternative.
+
+In business terms, at the selected threshold the model flags 568 of 1,409
+customers. It catches 79% of the churners, and about half of the flagged
+customers really churn.
+
+## 13. Testing
 
 ```powershell
 pytest
@@ -263,27 +401,103 @@ pytest
 pytest --cov=src --cov-report=term-missing
 ```
 
-Tests that need the real dataset are skipped, with a reason, until
-`download_data.py` has been run.
+```powershell
+pytest -m integration
+```
 
-## Dataset summary
+**Latest result (2026-12-08):** **357 passed, 0 failed, 0 skipped** in 186 s, with **96% line coverage** of `src/`. `pytest -m integration`: 14 passed in 32 s.
 
-See `reports/data_investigation.md` for the full profile and the last section of
-the notebook for the findings. In short:
+The suite has one file per module (data loading, validation, cleaning,
+preparation, leakage audit, preprocessing, EDA, training, evaluation,
+persistence) plus `tests/test_integration.py`. The integration test runs the
+complete workflow in a temporary folder: raw CSV → load → validate → clean +
+split + leakage audit → train → evaluate → package → reload → predict on raw
+records. It then checks that inference on the raw held-out rows reproduces the
+evaluation's probabilities and confusion counts exactly.
 
-- **Target `Churn`:** `Yes`/`No`, 26.54% churn.
-- **Identifier `customerID`:** unique per row. It is excluded from the features,
-  and both the config loader and the tests enforce that.
-- **`TotalCharges`:** read as text because 11 values are blank. Those are exactly
-  the customers with `tenure == 0`.
-- No missing values otherwise, no duplicate rows or IDs. 22 rows match another
-  row in every column except the ID (all `tenure == 1`); they are kept.
+It runs on two sources:
+- a synthetic raw file in the real format;
+- the real raw rows of the **training** customers only.
 
-Business observations from the EDA, such as churn by contract, tenure, internet
-service and payment method, are in `docs/milestone_2_report.md`. Feature
-definitions, the split and the leakage audit are in
-`reports/data_validation_report.md` and `docs/milestone_3_report.md`.
-Model training and the cross-validated comparison are in
-`reports/model_training_report.md` and `docs/milestone_4_report.md`; the test-set
-evaluation and recommendation are in `reports/model_evaluation_report.md` and
-`docs/milestone_5_report.md`.
+The test suite never reads the real held-out test split. Tests that need the
+downloaded data skip with a reason until `download_data.py` and
+`prepare_data.py` have run. [`docs/milestone_7_report.md`](docs/milestone_7_report.md)
+maps every testing requirement to the tests that cover it.
+
+**Reproducibility check (Milestone 7):** the commands in §7–§11 were run in
+order in a fresh copy of the repository with a new virtual environment.
+Every command exited with code 0. The fresh copy downloaded the same file (SHA-256 verified), and its suite also gave 357 passed. Compared with the committed outputs:
+- all 23 figures and 13 text, CSV and JSON outputs were **byte-identical**,
+  including `model_comparison.csv`, `evaluation_run.json`, the evaluation
+  report and the split manifest;
+- `random_forest.joblib` was byte-identical, and both models gave identical
+  probabilities on all 5,634 training rows;
+- the only differences were the recorded fit times in 5 training outputs,
+  which are wall-clock durations.
+
+## 14. Generated reports
+
+All committed under `reports/` and regenerated by the command shown.
+
+| File | Generated by | Content |
+|---|---|---|
+| [`reports/data_investigation.md`](reports/data_investigation.md) | `scripts/investigate_data.py` | validation result, column profile, target, duplicates, identifier |
+| [`reports/data_cleaning.md`](reports/data_cleaning.md) | `scripts/clean_data.py` | every cleaning step with row counts and reasons |
+| [`reports/data_validation_report.md`](reports/data_validation_report.md) | `scripts/prepare_data.py` | split sizes and balance, feature catalogue, leakage audit (9 PASS / 1 WARN / 0 FAIL) |
+| [`reports/model_training_report.md`](reports/model_training_report.md) | `scripts/train_models.py` | search results, selected candidates, CV comparison |
+| `reports/metrics/search_<model>.csv`, `cv_fold_scores.csv`, `cv_summary.csv`, `cv_paired_differences.csv`, `training_run.json` | `scripts/train_models.py` | per-candidate and per-fold CV scores; full run configuration and package versions |
+| [`reports/model_evaluation_report.md`](reports/model_evaluation_report.md) | `scripts/evaluate_models.py` | thresholds, test metrics, intervals, decision, business interpretation |
+| `reports/metrics/model_comparison.csv`, `test_bootstrap_ci.csv`, `test_paired_differences.csv`, `oof_threshold_curves.csv`, `evaluation_run.json` | `scripts/evaluate_models.py` | test metrics per threshold, bootstrap intervals, paired differences, out-of-fold threshold curves, run record |
+| `reports/figures/confusion_matrix.png`, `roc_curve.png`, `precision_recall_curve.png`, `threshold_analysis.png` | `scripts/evaluate_models.py` | evaluation figures |
+| `reports/figures/01_*.png` | `notebooks/01_data_exploration.ipynb` | raw distributions and target |
+| `reports/figures/02_*.png` | `notebooks/02_data_preprocessing.ipynb` | EDA on the training split (14 figures) |
+| `reports/figures/03_*.png` | `notebooks/03_feature_engineering.ipynb` | engineered-feature churn rates |
+| `data/processed/split_manifest.json` | `scripts/prepare_data.py` | split sizes, churn rates, ID fingerprints, raw-file hash |
+| `models/churn_model.json` (git-ignored) | `scripts/package_model.py` | artifact metadata and SHA-256 |
+| `docs/milestone_1..7_report.md` | written by hand from executed results | per-milestone method, results and open issues |
+
+Re-run a notebook (notebook 03 takes a few minutes):
+
+```powershell
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=1200 notebooks/03_feature_engineering.ipynb
+```
+
+Not committed:
+- `data/raw/` and `data/processed/*.csv`, which are downloaded or derived;
+- `models/`, about 3.8 MB per Random Forest, rebuilt by the scripts;
+- virtual environments and caches.
+
+## 15. Limitations
+
+- **One snapshot, one company.** For churners, `tenure` and `TotalCharges` stop
+  at the month they left. The data has no time dimension, so the model cannot
+  be validated on a later period, and performance on another customer base is
+  unknown.
+- **Uncalibrated probabilities.** Balanced class weights push scores up.
+  `churn_probability` ranks customers but is not a churn frequency.
+- **Weak model preference.** RF and LR are practically equivalent (§12).
+- **Moderate precision.** About half of the flagged customers do not churn.
+  That is acceptable only if a retention offer is cheap compared with a lost
+  customer.
+- **Pickle-based artifact.** It is tied to scikit-learn 1.7.2 (other versions
+  are refused) and must come from a trusted source. Re-packaging gives
+  different bytes but identical predictions.
+- **No fairness review.** `gender` and `SeniorCitizen` are features, and no
+  subgroup performance analysis has been done.
+- **Dataset licence.** The dataset licence is not stated separately from the
+  source repository's Apache-2.0 licence (§3).
+
+## 16. Future improvements
+
+- Calibrate probabilities (e.g. `CalibratedClassifierCV` on the training split)
+  and re-evaluate, then express scores as risk bands.
+- Choose the threshold from a retention cost/benefit model instead of maximum F1.
+- Add gradient boosting (XGBoost, LightGBM, or scikit-learn's `HistGradientBoostingClassifier`) as a third candidate.
+- Add explanations per prediction (e.g. SHAP or permutation importance) for the
+  retention team.
+- Subgroup (fairness) evaluation by gender, senior status and contract.
+- Serve `predict()` behind a small API (e.g. FastAPI) with input-schema
+  validation, and monitor input drift and unseen-category rates.
+- Use a non-pickle model format (skops or ONNX) and track experiments (MLflow).
+- Add continuous integration that runs `pytest` on every push, plus an exact
+  dependency lock file.

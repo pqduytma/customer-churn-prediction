@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after Milestone 6 was approved (commit `42f82cc`).*
+*Last updated: 2026-12-08, after Milestone 7 was approved (not committed yet).*
 
 ---
 
@@ -35,13 +35,13 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 4. Logistic Regression and Random Forest training | approved | `2582f2d` | `docs/milestone_4_report.md`, `reports/model_training_report.md` |
 | 5. Model evaluation and comparison | approved | `e823f0f` | `docs/milestone_5_report.md`, `reports/model_evaluation_report.md` |
 | 6. Model persistence and inference | approved | `42f82cc` | `docs/milestone_6_report.md` |
-| 7. Automated testing and documentation | **next**, not started | – | – |
-| 8. Final project audit | pending | – | – |
+| 7. Automated testing and documentation | approved | – (uncommitted) | `docs/milestone_7_report.md`, `README.md` |
+| 8. Final project audit | **next**, not started | – | – |
 
 Docs-only commits: `7965ba1` added this file; `1066239` and `33265a1` recorded the
 M4 and M5 commit hashes here.
 
-Test suite after Milestone 6: **336 passed** (187 after M5), 96% line coverage of `src/` (156 after M4, 121 at `3d3f0b3`).
+Test suite after Milestone 7: **357 passed** (336 after M6, 187 after M5), 96% line coverage of `src/` (156 after M4, 121 at `3d3f0b3`).
 
 ### Progress so far, in one paragraph per milestone
 
@@ -175,7 +175,7 @@ reports/metrics/               M4: search_<model>.csv, cv_fold_scores.csv, cv_su
                                oof_threshold_curves.csv, evaluation_run.json
 ```
 
-Tests per file: `test_model_persistence` 149, `test_preprocessing` 35, `test_training` 35, `test_evaluation` 31, `test_data_validation` 25,
+Tests per file: `test_model_persistence` 149, `test_integration` 14, `test_preprocessing` 37, `test_evaluation` 36, `test_training` 35, `test_data_validation` 25,
 `test_clean_data` 16, `test_load_data` 13, `test_prepare_data` 11,
 `test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5.
 
@@ -356,7 +356,13 @@ is_churn_risk = proba >= threshold
   - Decided: no calibration, no risk bands; probability documented as an uncalibrated score.
   - Open: optional calibration; optional non-pickle format (skops/ONNX); LR `tenure_group` vs
     imputed `tenure` can disagree when tenure is missing (not used by the deployed RF).
-- **Milestone 7:** automated testing and documentation (not started; wait for approval).
+- **Milestone 7 (approved; details in `docs/milestone_7_report.md`):**
+  - `tests/test_integration.py` runs the whole workflow (load -> ... -> predict) on synthetic data and on the
+    real training customers only (the suite never reads the real test split); `pytest -m integration`.
+  - README rewritten (16 sections, attribution: IBM repo, Apache-2.0, archived 2024-07-22, CSV licence unstated).
+  - Fresh-environment reproduction: all README commands exit 0; outputs byte-identical except fit times.
+  - Open for the final audit: local Windows path (username) in this file; no CI; dataset licence unstated.
+- **Milestone 8:** final project audit (not started; wait for approval).
 - **Housekeeping:**
   - LF/CRLF warnings on commit are cosmetic; a `.gitattributes` would silence them.
   - Package versions are ranges; an exact lock file is optional.

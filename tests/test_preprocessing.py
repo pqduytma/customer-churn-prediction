@@ -125,7 +125,29 @@ class TestUnseenCategories:
         assert not out.isna().any().any()
 
 
-class TestNoLeakage:
+class TestOutputValues:
+    def test_output_is_finite_numeric_with_one_column_per_feature_name(self, preprocessor, train, test):
+        preprocessor.fit(train)
+        names = get_feature_names(preprocessor)
+        for frame in (train, test):
+            out = preprocessor.transform(frame)
+            assert out.shape == (len(frame), len(names))
+            assert out.dtype.kind == "f"
+            assert np.isfinite(out).all()  # missing values imputed, nothing infinite
+
+    def test_one_hot_blocks_are_binary_with_one_level_per_known_row(self, preprocessor, train, test):
+        preprocessor.fit(train)
+        names = get_feature_names(preprocessor)
+        for frame, unseen_allowed in ((train, False), (test, True)):
+            out = preprocessor.transform(frame)
+            for column in CATEGORICAL:
+                block = out[:, [i for i, n in enumerate(names) if n.startswith(f"categorical__{column}_")]]
+                assert set(np.unique(block)) <= {0.0, 1.0}
+                sums = block.sum(axis=1)
+                assert ((sums == 1) | (unseen_allowed & (sums == 0))).all()
+
+
+
     def _statistics(self, preprocessor):
         numerical = preprocessor.named_transformers_["numerical"]
         categorical = preprocessor.named_transformers_["categorical"]
