@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after Milestone 4 was approved (commit `2582f2d`).*
+*Last updated: 2026-12-08, after Milestone 5 was approved.*
 
 ---
 
@@ -32,13 +32,13 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 1. Project initialisation and dataset investigation | approved | `a0e3416`, restructured in `90bfe08` |
 | 2. Data cleaning, preprocessing and EDA | approved | `0c98c3c` |
 | 3. Feature engineering and leakage prevention | approved | `3d3f0b3` |
-| 4. Logistic Regression and Random Forest training | **approved** | `2582f2d` |
-| 5. Model evaluation and comparison | **next**, not started | – |
-| 6. Model persistence and inference | pending | – |
+| 4. Logistic Regression and Random Forest training | approved | `2582f2d` |
+| 5. Model evaluation and comparison | **approved** | (this commit) |
+| 6. Model persistence and inference | **next**, not started | – |
 | 7. Automated testing and documentation | pending | – |
 | 8. Final project audit | pending | – |
 
-Test suite after Milestone 4: **156 passed**, 96% line coverage of `src/` (121 at `3d3f0b3`).
+Test suite after Milestone 5: **187 passed**, 95% line coverage of `src/` (156 after M4, 121 at `3d3f0b3`).
 
 ## 3. Location and environment
 
@@ -93,6 +93,7 @@ Each script does one job:
 | `investigate_data.py` | Writes `reports/data_investigation.md`. |
 | `clean_data.py` | Writes `data/processed/telco_churn_clean.csv` and `reports/data_cleaning.md`. |
 | `prepare_data.py` | Freezes the train/test split, runs the leakage audit and writes `reports/data_validation_report.md`. It exits with code 1 if any check fails. |
+| `evaluate_models.py` | Milestone 5: thresholds from out-of-fold training predictions, then the one evaluation on the test split; writes `reports/model_evaluation_report.md`, `reports/metrics/model_comparison.csv` (+ bootstrap, OOF curves, `evaluation_run.json`) and 4 figures. Needs `models/*.joblib`. |
 | `train_models.py` | Milestone 4: selects, compares and fits both models on the training split (≈7 min on 16 cores); writes `models/*.joblib`, `reports/metrics/`, `reports/model_training_report.md`. |
 
 To re-execute a notebook:
@@ -121,22 +122,29 @@ src/visualization/eda.py       churn_rate_by, cramers_v, tenure_bands, plot_* he
 src/models/train.py            candidate_grid, build_model_pipeline, cross_validate_pipelines, select_candidate,
                                paired_differences, run_training, save_training_outputs, main
 src/models/training_report.py  render/write reports/model_training_report.md
+src/models/evaluate.py         classification_metrics, threshold_curve, select_threshold, out_of_fold_probabilities,
+                               bootstrap_metrics, decide, run_evaluation, plot_*, save_evaluation_outputs, main
+src/models/evaluation_report.py  render/write reports/model_evaluation_report.md (business answers computed)
 scripts/                       download_data, investigate_data, clean_data, prepare_data
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
-tests/                         156 tests (conftest builds a synthetic raw frame from the real schema)
+tests/                         187 tests (conftest builds a synthetic raw frame from the real schema)
 reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
-                               model_training_report.md, figures/ (01_*, 02_01..02_14, 03_*)
-docs/                          milestone_1..4_report.md, this file
+                               model_training_report.md, model_evaluation_report.md,
+                               figures/ (01_*, 02_01..02_14, 03_*, confusion_matrix, roc_curve,
+                               precision_recall_curve, threshold_analysis)
+docs/                          milestone_1..5_report.md, this file
 data/raw/                      downloaded CSV (git-ignored)
 data/processed/                clean CSV, train.csv, test.csv (git-ignored);
                                split_manifest.json (committed)
 models/                        logistic_regression.joblib, random_forest.joblib (git-ignored, from train_models.py)
-reports/metrics/               search_<model>.csv, cv_fold_scores.csv, cv_summary.csv,
+reports/metrics/               M4: search_<model>.csv, cv_fold_scores.csv, cv_summary.csv,
                                cv_paired_differences.csv, training_run.json
+                               M5: model_comparison.csv, test_bootstrap_ci.csv, test_paired_differences.csv,
+                               oof_threshold_curves.csv, evaluation_run.json
 ```
 
-Tests per file: `test_preprocessing` 35, `test_training` 35, `test_data_validation` 25,
+Tests per file: `test_preprocessing` 35, `test_training` 35, `test_evaluation` 31, `test_data_validation` 25,
 `test_clean_data` 16, `test_load_data` 13, `test_prepare_data` 11,
 `test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5.
 
@@ -200,6 +208,10 @@ Tests per file: `test_preprocessing` 35, `test_training` 35, `test_data_validati
 | `class_weight="balanced"` for both selected models (M4) | same ROC-AUC as unweighted, but recall at 0.5 rises from ≈0.5 to ≈0.79; probabilities are shifted up, so they are not calibrated |
 | Logistic Regression `C=0.01`, engineering on; Random Forest 200 trees, `max_depth=8`, `min_samples_leaf=10`, engineering off (M4) | chosen by the rule above; all 16 LR and 169/216 RF candidates were tied on ROC-AUC, so these parameter choices are weakly supported and sit at the cautious end of each grid |
 | No model declared better after M4 | RF's CV ROC-AUC edge (0.0027, 12/15 folds) is a quarter of the fold SD; the held-out test decides in M5 |
+| Thresholds chosen from out-of-fold training predictions (`cross_val_predict`, 5-fold) with policy `max_f1`; recall-target (≥80%) and 0.5 also reported (M5) | test labels never choose a threshold; a test flips the test labels and checks the thresholds do not move |
+| Model-choice rule declared in the config before the test run: PR-AUC, paired bootstrap interval must exclude 0, else prefer Logistic Regression (M5) | prevents fitting the recommendation to the test result; applied as written |
+| Recommendation: **Random Forest at threshold 0.50** (M5) | test PR-AUC 0.650 vs 0.627, paired interval [−0.041, −0.007]. **Weak evidence:** out-of-fold training PR-AUC has the opposite order (LR 0.6580 vs RF 0.6569); every other metric shows no clear difference. The models are practically equivalent; LR at 0.52 is a defensible alternative |
+| Model colours in evaluation figures: Logistic Regression = aqua `#00b894` (solid), Random Forest = yellow `#f2a600` (dashed) (M5) | validated pair; avoids the blue/orange already meaning Retained/Churned; line style keeps identity without colour |
 | Chart colours: Retained = blue `#257de0`, Churned = orange `#f47230`, used consistently; correlations use a blue–grey–red diverging scale | follows the dataviz reference palette; the colours never swap between charts |
 
 ## 7. Leakage audit (Milestone 3)
@@ -224,13 +236,14 @@ The result is **PASSED: 9 PASS, 1 WARN, 0 FAIL**. The full report is in
   `TotalCharges` stop at the month they left. This is inherent to the data, not
   a pipeline leak.
 
-## 8. Rules the code follows (keep them in Milestone 5+)
+## 8. Rules the code follows (keep them in Milestone 6+)
 
 1. **Never fit anything on test data.** Model selection, tuning and feature
    selection use **cross-validation on the training split** only. Read the
    training data with `load_split("train")`. Call
-   `load_split("test", final_evaluation=True)` exactly once, for the final
-   evaluation in Milestone 5.
+   `load_split("test", final_evaluation=True)` only in `src/models/evaluate.py`.
+   The final evaluation is done (M5); later milestones must not re-tune
+   anything on the test split.
 2. **Every learned transformation lives inside the sklearn `Pipeline`.** Build
    models as `Pipeline(build_feature_pipeline(config).steps + [("model", estimator)])`.
 3. **Use `config.random_seed` (42)** for every source of randomness: models, CV
@@ -242,36 +255,30 @@ The result is **PASSED: 9 PASS, 1 WARN, 0 FAIL**. The full report is in
    interpret the results.
 6. **Report only executed results.** When a test fails, say so and show the output.
 
-## 9. Ready-made APIs for Milestone 5
+## 9. Ready-made APIs for Milestone 6
 
 ```python
 import joblib
-import pandas as pd
+import json
 
 from src.config import get_config
-from src.data.prepare_data import load_split
-from src.models.train import build_model_pipeline, candidate_grid, make_cv
 
 config = get_config()
-models = {name: joblib.load(config.models_dir / f"{name}.joblib")
-          for name in ("logistic_regression", "random_forest")}   # fitted on all 5,634 training rows
-X_test, y_test, test_ids = load_split("test", config, final_evaluation=True)  # call once, in M5 only
-proba = models["random_forest"].predict_proba(X_test)[:, 1]
+pipeline = joblib.load(config.models_dir / "random_forest.joblib")      # recommended model
+record = json.loads((config.reports_dir / "metrics" / "evaluation_run.json").read_text())
+threshold = record["models"]["random_forest"]["thresholds"]["selected"]  # 0.50, fixed on training data
+proba = pipeline.predict_proba(new_customers)[:, 1]                     # raw input columns, ID optional
+is_churn_risk = proba >= threshold
 ```
 
-- `python scripts/train_models.py` rebuilds `models/*.joblib` (≈7 min on 16 cores;
-  the files are git-ignored).
-- The selected settings and every estimator parameter are in
-  `reports/metrics/training_run.json` (`models.<name>.selected_params`).
-- To choose a decision threshold without touching the test set, get
-  out-of-fold training predictions with
-  `cross_val_predict(build_model_pipeline(spec, candidate, config), X_train, y_train,
-  cv=make_cv(config.training.comparison_cv, config.random_seed), method="predict_proba")`,
-  using `config.training.model(name)` for `spec` and the selected candidate from `candidate_grid(spec)`.
-  (`make_cv` returns repeated folds when `n_repeats > 1`; `cross_val_predict` needs a
-  single partition, so use `CVConfig(5, 1)` there.)
-- Feature pipeline: `build_feature_pipeline(config, engineer_features=...)`; 45
-  model columns with engineering, 46 without.
+- The pipeline starts from raw input columns (the 19 features; `customerID` is
+  dropped by the ColumnTransformer), and unseen categories become all-zero one-hot
+  columns.
+- `python scripts/train_models.py` rebuilds `models/*.joblib`; `python
+  scripts/evaluate_models.py` re-runs the evaluation (deterministic: the metric
+  files are byte-identical across runs).
+- Probabilities are **not calibrated** (balanced class weights); present them as
+  a ranking or risk band, or calibrate on training data first.
 
 ## 10. Open items for the next milestones
 
@@ -286,14 +293,24 @@ proba = models["random_forest"].predict_proba(X_test)[:, 1]
   - `class_weight` changes recall/precision at 0.5, not ROC-AUC.
   - XGBoost not added (not installed); can be added later as another `estimator` entry.
   - Selected candidates' CV scores are slightly optimistic (selection bias); the test set is the unbiased check.
-- **Milestone 5:** a single final evaluation on the test split, with
-  confusion matrices, ROC/PR curves and the model comparison. Load the saved
-  pipelines from `models/`; choose any decision threshold from training-CV
-  predictions, not the test set; check calibration (balanced class weights
-  shift probabilities up).
-- **Milestone 6:** save the complete fitted pipeline with joblib in
-  `models/`, reload it, and add a prediction entry point for new customers
-  (it must handle unseen categories).
+- **Milestone 5 (approved; details in `docs/milestone_5_report.md` and
+  `reports/model_evaluation_report.md`):**
+  - Test set (1,409 customers, 374 churned), selected thresholds LR 0.52 / RF 0.50:
+    ROC-AUC 0.840 / 0.843, PR-AUC 0.627 / 0.650, recall 0.757 / 0.791,
+    precision 0.516 / 0.521, F1 0.614 / 0.629, accuracy 0.747 / 0.752
+    (majority baseline 0.735).
+  - Clear paired differences only for PR-AUC and recall at the selected
+    thresholds; the recall gap is mostly the threshold difference (at 0.5:
+    296 vs 293 churners caught).
+  - Recommended Random Forest @ 0.50 by the pre-declared rule, flagged as weak
+    evidence (not reproduced out of fold).
+  - The evaluation was run twice (second run only to regenerate corrected report
+    wording); metric files byte-identical.
+- **Milestone 6:** the fitted pipelines already exist in `models/` (joblib).
+  Add a reload check and a prediction entry point for new customers that uses
+  the recommended model and its stored threshold, handles unseen categories
+  and missing values, and validates input columns. Decide whether to output
+  calibrated probabilities or risk bands.
 - **Housekeeping:**
   - LF/CRLF warnings on commit are cosmetic; a `.gitattributes` would silence them.
   - Package versions are ranges; an exact lock file is optional.

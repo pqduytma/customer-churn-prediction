@@ -107,6 +107,22 @@ class TrainingConfig:
         raise KeyError(f"no model named {name!r} in training.models")
 
 
+VALID_THRESHOLD_POLICIES = frozenset({"max_f1", "recall_target"})
+
+
+@dataclass(frozen=True)
+class EvaluationConfig:
+    models: tuple[str, ...]
+    oof_cv: CVConfig
+    threshold_policy: str
+    recall_target: float
+    threshold_grid: tuple[float, ...]
+    bootstrap_resamples: int
+    bootstrap_confidence: float
+    primary_metric: str
+    prefer_when_no_clear_difference: str
+
+
 @dataclass(frozen=True)
 class ProjectConfig:
     random_seed: int
@@ -122,6 +138,7 @@ class ProjectConfig:
     preprocessing: PreprocessingConfig
     feature_engineering: FeatureEngineeringConfig
     training: TrainingConfig
+    evaluation: EvaluationConfig
 
 
 def _require(section: dict[str, Any], key: str, where: str) -> Any:
@@ -207,6 +224,61 @@ def _parse_training(section: dict[str, Any]) -> TrainingConfig:
     )
 
 
+EVALUATION_METRICS = frozenset({"accuracy", "precision", "recall", "f1", "roc_auc", "average_precision"})
+
+
+def _parse_evaluation(section: dict[str, Any], training: TrainingConfig) -> EvaluationConfig:
+    where = "evaluation"
+    models = tuple(_require(section, "models", where))
+    known = {spec.name for spec in training.models}
+    unknown = sorted(set(models) - known)
+    if not models or unknown:
+        raise ConfigError(f"evaluation.models must name models from training.models {sorted(known)}; got {unknown or 'none'}")
+
+    threshold = _require(section, "threshold", where)
+    oof_cv = _parse_cv(_require(threshold, "oof_cv", "evaluation.threshold"), "evaluation.threshold.oof_cv")
+    if oof_cv.n_repeats != 1:
+        raise ConfigError("evaluation.threshold.oof_cv.n_repeats must be 1: out-of-fold predictions need one partition")
+    policy = _require(threshold, "policy", "evaluation.threshold")
+    if policy not in VALID_THRESHOLD_POLICIES:
+        raise ConfigError(f"evaluation.threshold.policy must be one of {sorted(VALID_THRESHOLD_POLICIES)}")
+    recall_target = float(_require(threshold, "recall_target", "evaluation.threshold"))
+    if not 0.0 < recall_target < 1.0:
+        raise ConfigError("evaluation.threshold.recall_target must be between 0 and 1")
+    grid = _require(threshold, "grid", "evaluation.threshold")
+    start, stop, step = (float(_require(grid, k, "evaluation.threshold.grid")) for k in ("start", "stop", "step"))
+    if not (0.0 < start < stop < 1.0 and step > 0):
+        raise ConfigError("evaluation.threshold.grid needs 0 < start < stop < 1 and step > 0")
+    n_steps = int(round((stop - start) / step))
+    thresholds = tuple(round(start + i * step, 6) for i in range(n_steps + 1))
+
+    bootstrap = _require(section, "bootstrap", where)
+    resamples = int(_require(bootstrap, "n_resamples", "evaluation.bootstrap"))
+    confidence = float(_require(bootstrap, "confidence", "evaluation.bootstrap"))
+    if resamples < 100 or not 0.5 < confidence < 1.0:
+        raise ConfigError("evaluation.bootstrap needs n_resamples >= 100 and 0.5 < confidence < 1")
+
+    decision = _require(section, "decision", where)
+    primary = _require(decision, "primary_metric", "evaluation.decision")
+    if primary not in EVALUATION_METRICS:
+        raise ConfigError(f"evaluation.decision.primary_metric must be one of {sorted(EVALUATION_METRICS)}")
+    preferred = _require(decision, "prefer_when_no_clear_difference", "evaluation.decision")
+    if preferred not in models:
+        raise ConfigError("evaluation.decision.prefer_when_no_clear_difference must be one of evaluation.models")
+
+    return EvaluationConfig(
+        models=models,
+        oof_cv=oof_cv,
+        threshold_policy=policy,
+        recall_target=recall_target,
+        threshold_grid=thresholds,
+        bootstrap_resamples=resamples,
+        bootstrap_confidence=confidence,
+        primary_metric=primary,
+        prefer_when_no_clear_difference=preferred,
+    )
+
+
 def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROOT) -> ProjectConfig:
     """Read and validate a config file. Relative paths are resolved against ``root``."""
     path = Path(path)
@@ -266,6 +338,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         features=tuple(fe.get("features") or ()),
     )
 
+    training = _parse_training(_require(raw, "training", "config"))
     return ProjectConfig(
         random_seed=int(_require(project, "random_seed", "project")),
         raw_data_path=root / _require(data, "raw_path", "data"),
@@ -279,7 +352,8 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         test_size=test_size,
         preprocessing=preprocessing,
         feature_engineering=feature_engineering,
-        training=_parse_training(_require(raw, "training", "config")),
+        training=training,
+        evaluation=_parse_evaluation(_require(raw, "evaluation", "config"), training),
     )
 
 

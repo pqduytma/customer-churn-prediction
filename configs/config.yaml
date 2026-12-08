@@ -133,3 +133,44 @@ training:
         min_samples_split: [2, 10]
         min_samples_leaf: [1, 5, 10]
         class_weight: [null, balanced, balanced_subsample]
+
+evaluation:
+  # Final, one-time evaluation on the held-out test split (src/models/evaluate.py).
+  # Everything below was fixed BEFORE the test split was opened: the threshold
+  # comes from out-of-fold predictions on the training split, and the model
+  # recommendation follows the pre-declared rule in `decision`.
+  models: [logistic_regression, random_forest]
+
+  threshold:
+    # Out-of-fold probabilities: each training row is scored by a copy of the
+    # selected pipeline that did not see it. Test labels never choose a threshold.
+    oof_cv:
+      n_splits: 5
+      n_repeats: 1              # cross_val_predict needs one partition
+    # max_f1: the threshold with the best out-of-fold F1 (balances missed churners
+    # against wasted retention offers without inventing a cost ratio).
+    # recall_target: the highest threshold that still catches `recall_target` of
+    # churners out of fold. Both are reported; `policy` is the one recommended.
+    policy: max_f1
+    recall_target: 0.80
+    grid:
+      start: 0.05
+      stop: 0.95
+      step: 0.01
+
+  bootstrap:
+    # Resample the test rows to show how much each metric would move on another
+    # sample of the same size; the same resamples are used for both models, so
+    # differences are paired.
+    n_resamples: 2000
+    confidence: 0.95
+
+  decision:
+    # For retention the job is to rank churners first, so the primary metric is
+    # PR-AUC (average precision), which focuses on the positive class.
+    primary_metric: average_precision
+    # If the paired bootstrap interval of the primary-metric difference contains
+    # zero, the test set cannot separate the models, and the simpler model is
+    # preferred: interpretable coefficients, ~4x faster to fit, and a smaller
+    # train-vs-CV gap (Milestone 4).
+    prefer_when_no_clear_difference: logistic_regression

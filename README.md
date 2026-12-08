@@ -5,8 +5,10 @@ A binary classifier that predicts whether a telecom customer will churn
 [IBM Telco Customer Churn](https://github.com/IBM/telco-customer-churn-on-icp4d)
 dataset: 7,043 customers and 21 columns.
 
-> **Status: Milestone 4 approved, model training (Logistic Regression and Random Forest).**
-> Final evaluation on the held-out test set and inference come in later milestones.
+> **Status: Milestone 5 approved, model evaluation on the held-out test set.**
+> Inference for new customers comes in Milestone 6.
+> Evaluation results: [`docs/milestone_5_report.md`](docs/milestone_5_report.md) and
+> [`reports/model_evaluation_report.md`](reports/model_evaluation_report.md).
 > Training results: [`docs/milestone_4_report.md`](docs/milestone_4_report.md) and
 > [`reports/model_training_report.md`](reports/model_training_report.md).
 
@@ -29,12 +31,15 @@ src/                       reusable package code (import as `src.…`)
   visualization/eda.py     churn-rate tables, Cramér's V, consistent EDA plots
   models/train.py          candidate search, CV selection + comparison, fit and save (training split only)
   models/training_report.py  writes reports/model_training_report.md from a training run
+  models/evaluate.py       out-of-fold thresholds, one test-set evaluation, bootstrap, figures
+  models/evaluation_report.py  writes reports/model_evaluation_report.md (incl. business interpretation)
 scripts/
   download_data.py         downloads the dataset and verifies its checksum
   investigate_data.py      validates + profiles the data, writes reports/data_investigation.md
   clean_data.py            cleans the data, writes data/processed/ and reports/data_cleaning.md
   prepare_data.py          freezes the split, runs the leakage audit, writes reports/data_validation_report.md
   train_models.py          trains and compares the models (same as `python -m src.models.train`)
+  evaluate_models.py       evaluates both models on the test split (same as `python -m src.models.evaluate`)
 notebooks/
   01_data_exploration.ipynb   raw-data investigation (executed, outputs saved)
   02_data_preprocessing.ipynb cleaning, EDA, preprocessing + leakage audit (executed)
@@ -170,6 +175,27 @@ configuration and package versions) and
 decisions and their limits are summarised in
 [`docs/milestone_4_report.md`](docs/milestone_4_report.md).
 
+## Evaluate the models on the test set
+
+```powershell
+python scripts/evaluate_models.py
+```
+
+Needs the trained models from `train_models.py`. For each model it first picks a
+decision threshold from **out-of-fold predictions on the training split** (best
+F1; the threshold for ≥80% recall and 0.5 are reported too), and only then
+opens the held-out test split once. It reports accuracy, precision, recall, F1,
+ROC-AUC and PR-AUC with bootstrap intervals, the paired differences between the
+models, and a recommendation from a rule declared in `configs/config.yaml`
+before the test run.
+
+Outputs: [`reports/model_evaluation_report.md`](reports/model_evaluation_report.md)
+(with the business interpretation), `reports/metrics/model_comparison.csv`,
+bootstrap and threshold-curve tables, `evaluation_run.json`, and
+`reports/figures/confusion_matrix.png`, `roc_curve.png`,
+`precision_recall_curve.png`, `threshold_analysis.png`. Summary and decision:
+[`docs/milestone_5_report.md`](docs/milestone_5_report.md).
+
 ## Run the tests
 
 ```powershell
@@ -201,4 +227,6 @@ service and payment method, are in `docs/milestone_2_report.md`. Feature
 definitions, the split and the leakage audit are in
 `reports/data_validation_report.md` and `docs/milestone_3_report.md`.
 Model training and the cross-validated comparison are in
-`reports/model_training_report.md` and `docs/milestone_4_report.md`.
+`reports/model_training_report.md` and `docs/milestone_4_report.md`; the test-set
+evaluation and recommendation are in `reports/model_evaluation_report.md` and
+`docs/milestone_5_report.md`.

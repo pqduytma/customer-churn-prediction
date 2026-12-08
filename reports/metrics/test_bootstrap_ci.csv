@@ -1,0 +1,13 @@
+model,metric,ci_low,ci_high,n_resamples
+logistic_regression,accuracy,0.723208,0.769340,2000
+logistic_regression,precision,0.474281,0.557322,2000
+logistic_regression,recall,0.711636,0.798469,2000
+logistic_regression,f1,0.575367,0.649631,2000
+logistic_regression,roc_auc,0.816675,0.861085,2000
+logistic_regression,average_precision,0.572762,0.680013,2000
+random_forest,accuracy,0.728176,0.775018,2000
+random_forest,precision,0.480589,0.563507,2000
+random_forest,recall,0.747709,0.830514,2000
+random_forest,f1,0.591996,0.664623,2000
+random_forest,roc_auc,0.819381,0.864324,2000
+random_forest,average_precision,0.594401,0.700449,2000

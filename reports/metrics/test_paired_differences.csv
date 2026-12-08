@@ -1,0 +1,7 @@
+model_a,model_b,metric,mean_difference,ci_low,ci_high,share_a_higher,n_resamples
+logistic_regression,random_forest,accuracy,-0.004216,-0.017033,0.009226,0.247500,2000
+logistic_regression,random_forest,precision,-0.004677,-0.020994,0.012341,0.286500,2000
+logistic_regression,random_forest,recall,-0.035092,-0.063777,-0.008042,0.004500,2000
+logistic_regression,random_forest,f1,-0.014642,-0.033149,0.004860,0.058500,2000
+logistic_regression,random_forest,roc_auc,-0.003722,-0.010642,0.003265,0.140500,2000
+logistic_regression,random_forest,average_precision,-0.023495,-0.040567,-0.006545,0.002000,2000
