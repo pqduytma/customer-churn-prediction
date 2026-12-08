@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 .pytest_cache/
 .coverage
+.coverage.*
 htmlcov/
 
 # Notebooks
@@ -23,3 +24,8 @@ data/processed/*
 .idea/
 .DS_Store
 Thumbs.db
+
+# Fitted pipelines are rebuilt by scripts/train_models.py; the run record in
+# reports/metrics/training_run.json documents exactly how.
+models/*
+!models/.gitkeep

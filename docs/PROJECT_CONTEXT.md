@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after Milestone 3 was approved (commit `3d3f0b3`).*
+*Last updated: 2026-12-08, after Milestone 4 was approved (not yet committed).*
 
 ---
 
@@ -31,14 +31,14 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 |---|---|---|
 | 1. Project initialisation and dataset investigation | approved | `a0e3416`, restructured in `90bfe08` |
 | 2. Data cleaning, preprocessing and EDA | approved | `0c98c3c` |
-| 3. Feature engineering and leakage prevention | **approved** | `3d3f0b3` |
-| 4. Logistic Regression and Random Forest training | **next**, not started | – |
-| 5. Model evaluation and comparison | pending | – |
+| 3. Feature engineering and leakage prevention | approved | `3d3f0b3` |
+| 4. Logistic Regression and Random Forest training | **approved** | not committed yet |
+| 5. Model evaluation and comparison | **next**, not started | – |
 | 6. Model persistence and inference | pending | – |
 | 7. Automated testing and documentation | pending | – |
 | 8. Final project audit | pending | – |
 
-Test suite at `3d3f0b3`: **121 passed**, 97% line coverage of `src/`.
+Test suite after Milestone 4: **156 passed**, 96% line coverage of `src/` (121 at `3d3f0b3`).
 
 ## 3. Location and environment
 
@@ -53,7 +53,7 @@ Test suite at `3d3f0b3`: **121 passed**, 97% line coverage of `src/`.
   joblib 1.6.0, PyYAML 6.0.4, matplotlib 3.11.2, seaborn 0.13.2, pytest 8.4.2,
   pytest-cov 6.3.0, notebook 7.6.6, nbconvert 7.17.2, ipykernel 7.4.0.
   `requirements.txt` holds version ranges, not exact pins.
-- Not installed yet: XGBoost and MLflow. Both are optional extensions.
+- Not installed yet: XGBoost and MLflow. Both are optional extensions (XGBoost was offered in M4 and not added).
 
 ### Commands (Windows PowerShell, from the repo root)
 
@@ -93,6 +93,7 @@ Each script does one job:
 | `investigate_data.py` | Writes `reports/data_investigation.md`. |
 | `clean_data.py` | Writes `data/processed/telco_churn_clean.csv` and `reports/data_cleaning.md`. |
 | `prepare_data.py` | Freezes the train/test split, runs the leakage audit and writes `reports/data_validation_report.md`. It exits with code 1 if any check fails. |
+| `train_models.py` | Milestone 4: selects, compares and fits both models on the training split (≈7 min on 16 cores); writes `models/*.joblib`, `reports/metrics/`, `reports/model_training_report.md`. |
 
 To re-execute a notebook:
 
@@ -117,20 +118,25 @@ src/data/prepare_data.py       prepare_train_test, save_split, load_split (test 
 src/features/feature_engineering.py  ChurnFeatureEngineer + ENGINEERED_FEATURES catalogue
 src/features/preprocessing.py  build_preprocessor (ColumnTransformer), build_feature_pipeline
 src/visualization/eda.py       churn_rate_by, cramers_v, tenure_bands, plot_* helpers, palette
+src/models/train.py            candidate_grid, build_model_pipeline, cross_validate_pipelines, select_candidate,
+                               paired_differences, run_training, save_training_outputs, main
+src/models/training_report.py  render/write reports/model_training_report.md
 scripts/                       download_data, investigate_data, clean_data, prepare_data
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
-tests/                         121 tests (conftest builds a synthetic raw frame from the real schema)
+tests/                         156 tests (conftest builds a synthetic raw frame from the real schema)
 reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
-                               figures/ (01_*, 02_01..02_14, 03_*)
-docs/                          milestone_1..3_report.md, this file
+                               model_training_report.md, figures/ (01_*, 02_01..02_14, 03_*)
+docs/                          milestone_1..4_report.md, this file
 data/raw/                      downloaded CSV (git-ignored)
 data/processed/                clean CSV, train.csv, test.csv (git-ignored);
                                split_manifest.json (committed)
-models/                        empty; trained pipelines go here (Milestone 6)
+models/                        logistic_regression.joblib, random_forest.joblib (git-ignored, from train_models.py)
+reports/metrics/               search_<model>.csv, cv_fold_scores.csv, cv_summary.csv,
+                               cv_paired_differences.csv, training_run.json
 ```
 
-Tests per file: `test_preprocessing` 35, `test_data_validation` 25,
+Tests per file: `test_preprocessing` 35, `test_training` 35, `test_data_validation` 25,
 `test_clean_data` 16, `test_load_data` 13, `test_prepare_data` 11,
 `test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5.
 
@@ -189,6 +195,11 @@ Tests per file: `test_preprocessing` 35, `test_data_validation` 25,
 | Enabled engineered features: only **`tenure_group`** (bands 0-12 … 49-60, 61+), plus collapsing the "No … service" levels to "No" | in train-only repeated 5-fold CV (15 paired folds), only `tenure_group` helped logistic regression: **+0.0019 ROC-AUC, better in 11/15 folds**. `monthly_charge_change`, `contract_months`, `is_auto_payment` and `addon_service_count` were neutral or negative, so they stay implemented and tested but switched off. Random Forest gained from none of them. All effects are tiny next to the fold spread (SD ≈ 0.012) |
 | The split is frozen once, with a manifest of ID fingerprints | no later script can silently re-draw it, and tampering is detected |
 | `load_split("test")` raises `HeldOutTestAccessError` unless `final_evaluation=True` | keeps the test set isolated until the final evaluation. It is a convention that prevents accidents, not security |
+| Model selection on the training split only: stratified 5-fold, best mean ROC-AUC, candidates within one standard error tied, tie broken by F1 at 0.5 (M4) | ROC-AUC is threshold-free, so it judges ranking; it barely reacts to `class_weight`, so the F1 tie-breaker is what chooses class weighting on evidence |
+| Both models compared on identical repeated 5-fold × 3 folds (M4) | per-fold scores pair up, so differences are measured on the same rows; folds are not independent, so fold counts show consistency, not significance |
+| `class_weight="balanced"` for both selected models (M4) | same ROC-AUC as unweighted, but recall at 0.5 rises from ≈0.5 to ≈0.79; probabilities are shifted up, so they are not calibrated |
+| Logistic Regression `C=0.01`, engineering on; Random Forest 200 trees, `max_depth=8`, `min_samples_leaf=10`, engineering off (M4) | chosen by the rule above; all 16 LR and 169/216 RF candidates were tied on ROC-AUC, so these parameter choices are weakly supported and sit at the cautious end of each grid |
+| No model declared better after M4 | RF's CV ROC-AUC edge (0.0027, 12/15 folds) is a quarter of the fold SD; the held-out test decides in M5 |
 | Chart colours: Retained = blue `#257de0`, Churned = orange `#f47230`, used consistently; correlations use a blue–grey–red diverging scale | follows the dataviz reference palette; the colours never swap between charts |
 
 ## 7. Leakage audit (Milestone 3)
@@ -213,7 +224,7 @@ The result is **PASSED: 9 PASS, 1 WARN, 0 FAIL**. The full report is in
   `TotalCharges` stop at the month they left. This is inherent to the data, not
   a pipeline leak.
 
-## 8. Rules the code follows (keep them in Milestone 4+)
+## 8. Rules the code follows (keep them in Milestone 5+)
 
 1. **Never fit anything on test data.** Model selection, tuning and feature
    selection use **cross-validation on the training split** only. Read the
@@ -231,44 +242,60 @@ The result is **PASSED: 9 PASS, 1 WARN, 0 FAIL**. The full report is in
    interpret the results.
 6. **Report only executed results.** When a test fails, say so and show the output.
 
-## 9. Ready-made APIs for Milestone 4
+## 9. Ready-made APIs for Milestone 5
 
 ```python
-from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
+import joblib
+import pandas as pd
 
 from src.config import get_config
 from src.data.prepare_data import load_split
-from src.features.preprocessing import build_feature_pipeline
+from src.models.train import build_model_pipeline, candidate_grid, make_cv
 
 config = get_config()
-X_train, y_train, train_ids = load_split("train", config)      # 5,634 rows
-pipeline = Pipeline(build_feature_pipeline(config).steps + [("model", LogisticRegression(max_iter=2000))])
-# build_feature_pipeline(config, engineer_features=False) -> without the engineering step
+models = {name: joblib.load(config.models_dir / f"{name}.joblib")
+          for name in ("logistic_regression", "random_forest")}   # fitted on all 5,634 training rows
+X_test, y_test, test_ids = load_split("test", config, final_evaluation=True)  # call once, in M5 only
+proba = models["random_forest"].predict_proba(X_test)[:, 1]
 ```
 
-- **Output width:** the default feature pipeline produces 45 model columns;
-  without engineering it is 46, and with all 5 engineered features it is 49.
-- **Feature names:** call `get_feature_names_out()` on the fitted pipeline.
+- `python scripts/train_models.py` rebuilds `models/*.joblib` (≈7 min on 16 cores;
+  the files are git-ignored).
+- The selected settings and every estimator parameter are in
+  `reports/metrics/training_run.json` (`models.<name>.selected_params`).
+- To choose a decision threshold without touching the test set, get
+  out-of-fold training predictions with
+  `cross_val_predict(build_model_pipeline(spec, candidate, config), X_train, y_train,
+  cv=make_cv(config.training.comparison_cv, config.random_seed), method="predict_proba")`,
+  using `config.training.model(name)` for `spec` and the selected candidate from `candidate_grid(spec)`.
+  (`make_cv` returns repeated folds when `n_repeats > 1`; `cross_val_predict` needs a
+  single partition, so use `CVConfig(5, 1)` there.)
+- Feature pipeline: `build_feature_pipeline(config, engineer_features=...)`; 45
+  model columns with engineering, 46 without.
 
 ## 10. Open items for the next milestones
 
-- **Milestone 4:**
-  - Train Logistic Regression and Random Forest on the training split, with
-    stratified CV for selection and tuning.
-  - Decide **per model** whether to use the engineering step. Random Forest
-    showed no benefit; settle it with CV.
-  - Handle the class imbalance (26.5%), for example with `class_weight`, and
-    compare it in CV.
-  - Choose the CV metrics: ROC-AUC, PR-AUC, recall, precision and F1, not
-    accuracy alone.
-  - Optional extension: XGBoost.
+- **Milestone 4 (approved; details in `docs/milestone_4_report.md` and `reports/model_training_report.md`):**
+  - Selection: stratified 5-fold on train; best mean ROC-AUC, ties within one
+    SE broken by F1. Comparison: identical repeated 5-fold × 3 for both models.
+  - Selected LR: engineering on, `C=0.01`, `class_weight="balanced"`.
+    Selected RF: engineering off, 200 trees, `max_depth=8`, `min_samples_leaf=10`,
+    `class_weight="balanced"`.
+  - 15-fold CV ROC-AUC: LR 0.8455 ± 0.0121, RF 0.8482 ± 0.0116 (RF higher in
+    12/15 paired folds, mean gap 0.0027). **No winner declared**; M5 decides.
+  - `class_weight` changes recall/precision at 0.5, not ROC-AUC.
+  - XGBoost not added (not installed); can be added later as another `estimator` entry.
+  - Selected candidates' CV scores are slightly optimistic (selection bias); the test set is the unbiased check.
 - **Milestone 5:** a single final evaluation on the test split, with
-  confusion matrices, ROC/PR curves and the model comparison.
+  confusion matrices, ROC/PR curves and the model comparison. Load the saved
+  pipelines from `models/`; choose any decision threshold from training-CV
+  predictions, not the test set; check calibration (balanced class weights
+  shift probabilities up).
 - **Milestone 6:** save the complete fitted pipeline with joblib in
   `models/`, reload it, and add a prediction entry point for new customers
   (it must handle unseen categories).
 - **Housekeeping:**
+  - Milestone 4 is approved but not committed yet.
   - LF/CRLF warnings on commit are cosmetic; a `.gitattributes` would silence them.
   - Package versions are ranges; an exact lock file is optional.
   - `src` is an unusual name for an installed package. It follows the owner's

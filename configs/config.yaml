@@ -80,3 +80,56 @@ feature_engineering:
   # Evidence: notebooks/03_feature_engineering.ipynb.
   features:
     - tenure_group
+
+training:
+  # Model training and selection (src/models/train.py). Everything here runs on
+  # the TRAINING split only: training never reads the test split, so no test row
+  # influences a hyperparameter, a feature choice or the model comparison.
+  n_jobs: -1                    # parallel cross-validation fits; results do not depend on it
+
+  # Stage 1, selection: every candidate of a model is scored on the same folds.
+  search_cv:
+    n_splits: 5
+    n_repeats: 1
+  # Stage 2, comparison: each model's selected candidate is re-scored on more
+  # folds. Both models see identical folds, so their scores can be paired.
+  comparison_cv:
+    n_splits: 5
+    n_repeats: 3
+
+  # Not accuracy alone: 73.5% of customers stay, so "nobody churns" already
+  # scores 0.735 accuracy. f1/recall/precision use the default 0.5 threshold.
+  scoring: [roc_auc, average_precision, f1, recall, precision, accuracy]
+  selection:
+    metric: roc_auc             # threshold-free ranking quality
+    # Candidates within one standard error of the best mean are treated as tied,
+    # and the tie goes to the higher mean of this metric. ROC-AUC barely reacts to
+    # class_weight (it moves the operating point, not the ranking), so the
+    # tie-breaker is what lets class weighting be chosen on evidence.
+    tie_breaker: f1
+
+  # Per model: `params` are fixed, `search` lists the values tried (every
+  # combination), and `engineer_features` the feature-pipeline variants tried.
+  # random_state is always project.random_seed. null in YAML is Python None.
+  models:
+    logistic_regression:
+      estimator: logistic_regression
+      engineer_features: [true, false]
+      params:
+        solver: lbfgs
+        max_iter: 2000          # converges well inside this on standardised inputs
+      search:
+        C: [0.01, 0.1, 1.0, 10.0]
+        class_weight: [null, balanced]
+
+    random_forest:
+      estimator: random_forest
+      engineer_features: [false, true]
+      params:
+        n_jobs: 1               # the cross-validation is already parallel
+      search:
+        n_estimators: [200, 500]
+        max_depth: [null, 8, 12]
+        min_samples_split: [2, 10]
+        min_samples_leaf: [1, 5, 10]
+        class_weight: [null, balanced, balanced_subsample]

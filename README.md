@@ -5,8 +5,10 @@ A binary classifier that predicts whether a telecom customer will churn
 [IBM Telco Customer Churn](https://github.com/IBM/telco-customer-churn-on-icp4d)
 dataset: 7,043 customers and 21 columns.
 
-> **Status: Milestone 3, feature engineering and leakage prevention.**
-> Model training, evaluation and inference come in later milestones.
+> **Status: Milestone 4 approved, model training (Logistic Regression and Random Forest).**
+> Final evaluation on the held-out test set and inference come in later milestones.
+> Training results: [`docs/milestone_4_report.md`](docs/milestone_4_report.md) and
+> [`reports/model_training_report.md`](reports/model_training_report.md).
 
 **Resuming work?** Start with [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md). It covers the status, decisions, rules and next steps.
 
@@ -25,11 +27,14 @@ src/                       reusable package code (import as `src.…`)
   features/feature_engineering.py  stateless, documented engineered features (ChurnFeatureEngineer)
   features/preprocessing.py  build_feature_pipeline: engineer -> impute/scale/one-hot (ColumnTransformer)
   visualization/eda.py     churn-rate tables, Cramér's V, consistent EDA plots
+  models/train.py          candidate search, CV selection + comparison, fit and save (training split only)
+  models/training_report.py  writes reports/model_training_report.md from a training run
 scripts/
   download_data.py         downloads the dataset and verifies its checksum
   investigate_data.py      validates + profiles the data, writes reports/data_investigation.md
   clean_data.py            cleans the data, writes data/processed/ and reports/data_cleaning.md
   prepare_data.py          freezes the split, runs the leakage audit, writes reports/data_validation_report.md
+  train_models.py          trains and compares the models (same as `python -m src.models.train`)
 notebooks/
   01_data_exploration.ipynb   raw-data investigation (executed, outputs saved)
   02_data_preprocessing.ipynb cleaning, EDA, preprocessing + leakage audit (executed)
@@ -37,8 +42,8 @@ notebooks/
 tests/                     pytest suite (synthetic data + checks on the real file)
 data/raw/                  downloaded CSV (git-ignored)
 data/processed/            cleaned data (git-ignored, rebuilt by scripts/clean_data.py)
-reports/                   generated reports and figures
-models/                    saved pipelines (later milestones)
+reports/                   generated reports and figures; reports/metrics/ holds the CV results
+models/                    fitted model pipelines (git-ignored, rebuilt by scripts/train_models.py)
 docs/                      milestone reports
 ```
 
@@ -144,6 +149,27 @@ jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeou
   every statistic; test data and new customers are only transformed. Unseen
   categories become all-zero columns instead of errors.
 
+## Train the models
+
+```powershell
+python scripts/train_models.py
+```
+
+Trains Logistic Regression and Random Forest on the **training split only**
+(the test split is never read). For each model it scores every candidate in
+`training.models` of `configs/config.yaml` with stratified 5-fold
+cross-validation, selects one (best mean ROC-AUC; candidates within one
+standard error are tied and the tie goes to the best F1), re-scores the
+selected candidates on identical repeated 5-fold × 3 folds, then refits them on
+all training rows. Takes several minutes on a multi-core machine.
+
+Outputs: `models/*.joblib`, [`reports/metrics/`](reports/metrics/) (per-candidate search tables,
+per-fold scores, summary, paired differences, `training_run.json` with the full
+configuration and package versions) and
+[`reports/model_training_report.md`](reports/model_training_report.md). The
+decisions and their limits are summarised in
+[`docs/milestone_4_report.md`](docs/milestone_4_report.md).
+
 ## Run the tests
 
 ```powershell
@@ -174,3 +200,5 @@ Business observations from the EDA, such as churn by contract, tenure, internet
 service and payment method, are in `docs/milestone_2_report.md`. Feature
 definitions, the split and the leakage audit are in
 `reports/data_validation_report.md` and `docs/milestone_3_report.md`.
+Model training and the cross-validated comparison are in
+`reports/model_training_report.md` and `docs/milestone_4_report.md`.

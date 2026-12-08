@@ -1,0 +1,239 @@
+{
+  "random_seed": 42,
+  "data": {
+    "split": "train",
+    "test_split_used": false,
+    "rows": 5634,
+    "churn_rate": 0.265353,
+    "customer_ids_sha256": "a553196dd46b672f6344867707144fbf56a8abe14b338a225662c7208a1450dd",
+    "split_manifest_sha256": "91166dd42edeac05fe80517fc8860dd23d9c784822891b6ceb4c899f349c18ba"
+  },
+  "cross_validation": {
+    "search": {
+      "type": "StratifiedKFold",
+      "n_splits": 5,
+      "n_repeats": 1,
+      "shuffle": true,
+      "random_state": 42
+    },
+    "comparison": {
+      "type": "RepeatedStratifiedKFold",
+      "n_splits": 5,
+      "n_repeats": 3,
+      "shuffle": true,
+      "random_state": 42
+    },
+    "scoring": [
+      "roc_auc",
+      "average_precision",
+      "f1",
+      "recall",
+      "precision",
+      "accuracy"
+    ],
+    "selection": {
+      "metric": "roc_auc",
+      "tie_breaker": "f1",
+      "rule": "one standard error"
+    }
+  },
+  "preprocessing": {
+    "numerical_imputation": "median",
+    "categorical_imputation": "most_frequent",
+    "scale_numerical": true,
+    "engineered_features_when_enabled": [
+      "tenure_group"
+    ],
+    "collapse_no_service_levels": true
+  },
+  "models": {
+    "logistic_regression": {
+      "estimator": "sklearn.linear_model._logistic.LogisticRegression",
+      "engineer_features": true,
+      "searched": {
+        "C": [
+          0.01,
+          0.1,
+          1.0,
+          10.0
+        ],
+        "class_weight": [
+          null,
+          "balanced"
+        ]
+      },
+      "engineer_features_tried": [
+        true,
+        false
+      ],
+      "n_candidates": 16,
+      "selected_params": {
+        "solver": "lbfgs",
+        "max_iter": 2000,
+        "C": 0.01,
+        "class_weight": "balanced",
+        "random_state": 42
+      },
+      "all_estimator_params": {
+        "C": 0.01,
+        "class_weight": "balanced",
+        "dual": false,
+        "fit_intercept": true,
+        "intercept_scaling": 1,
+        "l1_ratio": null,
+        "max_iter": 2000,
+        "multi_class": "deprecated",
+        "n_jobs": null,
+        "penalty": "l2",
+        "random_state": 42,
+        "solver": "lbfgs",
+        "tol": 0.0001,
+        "verbose": 0,
+        "warm_start": false
+      },
+      "selection": {
+        "best_candidate": "logistic_regression[engineer_features=True, solver=lbfgs, max_iter=2000, C=10.0, class_weight=None]",
+        "best_mean": 0.8483780771476521,
+        "standard_error": 0.005520997087702831,
+        "n_tied": 16,
+        "selected_candidate": "logistic_regression[engineer_features=True, solver=lbfgs, max_iter=2000, C=0.01, class_weight=balanced]"
+      },
+      "comparison_cv": {
+        "roc_auc": {
+          "mean": 0.8455098968338911,
+          "std": 0.012103018680883421
+        },
+        "average_precision": {
+          "mean": 0.6600826300723884,
+          "std": 0.018035366498958462
+        },
+        "f1": {
+          "mean": 0.6313990285819876,
+          "std": 0.016451390885684335
+        },
+        "recall": {
+          "mean": 0.788628762541806,
+          "std": 0.03180901674602589
+        },
+        "precision": {
+          "mean": 0.5267874286140685,
+          "std": 0.014476507624270529
+        },
+        "accuracy": {
+          "mean": 0.7557695469878429,
+          "std": 0.011055854970310024
+        }
+      },
+      "train_roc_auc_in_sample": 0.8485714239540516,
+      "n_model_features": 45,
+      "model_file": "models/logistic_regression.joblib"
+    },
+    "random_forest": {
+      "estimator": "sklearn.ensemble._forest.RandomForestClassifier",
+      "engineer_features": false,
+      "searched": {
+        "n_estimators": [
+          200,
+          500
+        ],
+        "max_depth": [
+          null,
+          8,
+          12
+        ],
+        "min_samples_split": [
+          2,
+          10
+        ],
+        "min_samples_leaf": [
+          1,
+          5,
+          10
+        ],
+        "class_weight": [
+          null,
+          "balanced",
+          "balanced_subsample"
+        ]
+      },
+      "engineer_features_tried": [
+        false,
+        true
+      ],
+      "n_candidates": 216,
+      "selected_params": {
+        "n_jobs": 1,
+        "n_estimators": 200,
+        "max_depth": 8,
+        "min_samples_split": 2,
+        "min_samples_leaf": 10,
+        "class_weight": "balanced",
+        "random_state": 42
+      },
+      "all_estimator_params": {
+        "bootstrap": true,
+        "ccp_alpha": 0.0,
+        "class_weight": "balanced",
+        "criterion": "gini",
+        "max_depth": 8,
+        "max_features": "sqrt",
+        "max_leaf_nodes": null,
+        "max_samples": null,
+        "min_impurity_decrease": 0.0,
+        "min_samples_leaf": 10,
+        "min_samples_split": 2,
+        "min_weight_fraction_leaf": 0.0,
+        "monotonic_cst": null,
+        "n_estimators": 200,
+        "n_jobs": 1,
+        "oob_score": false,
+        "random_state": 42,
+        "verbose": 0,
+        "warm_start": false
+      },
+      "selection": {
+        "best_candidate": "random_forest[engineer_features=True, n_jobs=1, n_estimators=500, max_depth=8, min_samples_split=2, min_samples_leaf=10, class_weight=balanced]",
+        "best_mean": 0.8486562496172013,
+        "standard_error": 0.005112407311761098,
+        "n_tied": 169,
+        "selected_candidate": "random_forest[engineer_features=False, n_jobs=1, n_estimators=200, max_depth=8, min_samples_split=2, min_samples_leaf=10, class_weight=balanced]"
+      },
+      "comparison_cv": {
+        "roc_auc": {
+          "mean": 0.8482007123396046,
+          "std": 0.011575751950349246
+        },
+        "average_precision": {
+          "mean": 0.6624854172043579,
+          "std": 0.01978912908366592
+        },
+        "f1": {
+          "mean": 0.6340753901812831,
+          "std": 0.01414036686325767
+        },
+        "recall": {
+          "mean": 0.7821627647714604,
+          "std": 0.029262280098998096
+        },
+        "precision": {
+          "mean": 0.5336740816287546,
+          "std": 0.016460101758292045
+        },
+        "accuracy": {
+          "mean": 0.7604432984870525,
+          "std": 0.011827003063905767
+        }
+      },
+      "train_roc_auc_in_sample": 0.8853776096693415,
+      "n_model_features": 46,
+      "model_file": "models/random_forest.joblib"
+    }
+  },
+  "environment": {
+    "python": "3.12.10",
+    "scikit-learn": "1.7.2",
+    "numpy": "2.5.5",
+    "pandas": "2.3.3",
+    "joblib": "1.6.0"
+  }
+}
