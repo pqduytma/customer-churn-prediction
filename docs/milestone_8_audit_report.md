@@ -1,6 +1,6 @@
 # Milestone 8: Final project audit
 
-**Audited commit:** `c05accb` (`main`, clean working tree). **Date:** 2026-12-08.
+**Audited commit:** `8e74b8d` (`main`, clean working tree). **Date:** 2026-12-08.
 **Scope:** all tracked source, tests, configs, reports and docs, plus the local
 (git-ignored) data split and model artifacts.
 
@@ -144,7 +144,7 @@ the output column is still called `churn_probability`.
 | L1 | Low | `scripts/predict.py --threshold 1.5` ends in an uncaught `ValueError` traceback (verified); `main()` catches only `InvalidInputError`, `ModelLoadError` and `FileNotFoundError`. A malformed CSV (`pandas.errors.ParserError`) would also escape. |
 | L5 | Low | Packaging lives in `train.py` and imports from `predict.py`; training and persistence concerns are mixed. |
 | L6 | Low | Write and download robustness: (a) the sidecar JSON is written non-atomically after the artifact (`train.py:629`); this fails safe, because load then refuses; (b) `download_data.py` skips verification when `data.sha256` is empty (`if expected_sha256 and ...`); (c) a failed download leaves a `.part` file behind. |
-| L7 | Low | README §0 says the latest commit is `c871a92`, but HEAD is `c05accb`. |
+| L7 | Low | README §0 says the latest commit is `46a57e6`, but HEAD is `8e74b8d`. |
 | L8 | Low | `load_split` checks the row count and ID fingerprint but not feature or label content, so edited values in `train.csv`/`test.csv` would pass. |
 | L9 | Low | The package is named `src`. |
 
@@ -312,7 +312,7 @@ fixed in §13). Every result below comes from executed code.
 | L4 | fixed | When the tie-breaker, not ROC-AUC, picks the candidate, the training report now says so explicitly. This is the case for both models: 16 of 16 LR candidates and 169 of 216 RF candidates were tied. | training report §2–3 |
 | L5 | fixed | Packaging (`build_model_bundle`, `save_model`, `package_selected_model`, `ProvenanceError`) moved from `train.py` (738 → 535 lines) to `src/models/persistence.py`. `python -m src.models.train --package` and `scripts/package_model.py` still work. | the whole persistence suite, now importing from `persistence` |
 | L6 | fixed | (a) The old sidecar is deleted before the artifact is written, and the new one is written atomically, so a failed save can never leave a loadable pair with a stale hash. (b) `data.sha256` is mandatory and validated in the config, and `download()` refuses an empty hash. (c) A failed download removes its `.part` file. | `TestAtomicSave`, `test_dataset_hash_is_mandatory` (4 cases), new `tests/test_download_data.py` (4 tests, network mocked) |
-| L7 | fixed in §13 | The README status line was updated in `15ef9c4`. | – |
+| L7 | fixed in §13 | The README status line was updated in `ecddd6a`. | – |
 | L8 | fixed | The manifest records each split CSV's SHA-256, and `load_split` refuses an edited file (for example one flipped label) or a manifest without hashes. The CSVs are written with `\n` line endings so the hash is the same on every OS. | `test_edited_content_is_rejected`, `test_manifest_records_file_hashes`, `test_manifest_without_file_hashes_asks_for_a_refreeze` |
 | L9 | **closed: kept by owner decision** | The owner decided (2026-12-08) to keep the `src` package and its file layout, which is their stated requirement. The name is unconventional but works (editable install, pytest `pythonpath`), so this is accepted, not a defect. | – |
 | L10 | fixed | `paired_differences` adds Nadeau and Bengio's corrected resampled t-test, which the training report shows. Results for LR − RF over 15 folds: ROC-AUC t = −1.65, p = 0.121; PR-AUC t = −0.81, p = 0.433; every metric has p > 0.1, which confirms "no winner" from cross-validation. The evaluation report already stated that the bootstrap covers test-sampling noise only. | `test_corrected_t_test_matches_the_formula`, `test_corrected_t_test_is_nan_without_variation`, `test_paired_differences_add_the_corrected_test_only_when_asked` |
@@ -328,3 +328,12 @@ fixed in §13). Every result below comes from executed code.
 **Status after the fixes:** PASS WITH OBSERVATIONS. No Critical, High or Medium
 finding remains open, and every Low finding is fixed or, for L9, closed by the owner's decision to keep the `src` layout.
 CI (M5) is still unverified until the workflow has run on GitHub.
+
+## 15. History rewrite
+
+The local path that M4 removed from `PROJECT_CONTEXT.md` was still in the earlier commits (§13).
+On 2026-12-08, before any push, the history was rewritten so that no commit contains it. Only those
+two lines of `PROJECT_CONTEXT.md` changed in each affected commit; the current files, authors, dates
+and messages are unchanged. Every commit from the one that added `PROJECT_CONTEXT.md` onward has a
+new hash, so the commit hashes in this report now refer to the rewritten history: for example the
+audited commit is `8e74b8d` (was `c05accb`) and the Medium fixes are `ecddd6a` (was `15ef9c4`).
