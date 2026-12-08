@@ -8,6 +8,8 @@ dataset: 7,043 customers and 21 columns.
 > **Status: Milestone 3, feature engineering and leakage prevention.**
 > Model training, evaluation and inference come in later milestones.
 
+**Resuming work?** Start with [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md). It covers the status, decisions, rules and next steps.
+
 ## Project structure
 
 ```

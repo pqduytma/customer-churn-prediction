@@ -1,0 +1,275 @@
+# Project context: Customer Churn Prediction
+
+Read this first when you resume work on this project, whether you are a person
+or an AI assistant. It records what has been built, the decisions taken and
+why, the rules the code follows, and what comes next.
+
+*Last updated: 2026-12-08, after Milestone 3 was approved (commit `3d3f0b3`).*
+
+---
+
+## 1. Goal and working agreement
+
+**Goal:** a professional, reproducible, GitHub-ready binary classifier that
+predicts whether an IBM Telco customer churns (`1` = churned, `0` = retained).
+It is a portfolio project for a beginner-to-intermediate AI engineer.
+
+**How the work is run** (the project owner's rules):
+
+- There are 8 milestones. After each one: explain the implementation, list
+  created and modified files, run the tests, report the real results, list
+  outstanding issues, and **wait for approval before starting the next
+  milestone**.
+- **Never invent model results or claim tests passed without running them.**
+  Every number in the docs comes from executed code.
+- Commit only when the owner asks. Commits so far are on `main`, with no remote
+  and no push.
+
+## 2. Status
+
+| Milestone | Status | Commit |
+|---|---|---|
+| 1. Project initialisation and dataset investigation | approved | `a0e3416`, restructured in `90bfe08` |
+| 2. Data cleaning, preprocessing and EDA | approved | `0c98c3c` |
+| 3. Feature engineering and leakage prevention | **approved** | `3d3f0b3` |
+| 4. Logistic Regression and Random Forest training | **next**, not started | – |
+| 5. Model evaluation and comparison | pending | – |
+| 6. Model persistence and inference | pending | – |
+| 7. Automated testing and documentation | pending | – |
+| 8. Final project audit | pending | – |
+
+Test suite at `3d3f0b3`: **121 passed**, 97% line coverage of `src/`.
+
+## 3. Location and environment
+
+- Repository: `customer-churn-prediction`, its own git repo.
+  It is deliberately **separate** from another repository on the same machine, which is
+  an unrelated cat/dog MLOps repo.
+- Python **3.12.10** in `.venv` (the system default, 3.14, is not used).
+- The importable package is named **`src`**: `from src.data.load_data import ...`.
+  It is installed in editable mode (`pip install -e .`). pytest also has
+  `pythonpath = ["."]`.
+- Installed versions: pandas 2.3.3, numpy 2.5.5, scikit-learn 1.7.2, scipy 1.18.1,
+  joblib 1.6.0, PyYAML 6.0.4, matplotlib 3.11.2, seaborn 0.13.2, pytest 8.4.2,
+  pytest-cov 6.3.0, notebook 7.6.6, nbconvert 7.17.2, ipykernel 7.4.0.
+  `requirements.txt` holds version ranges, not exact pins.
+- Not installed yet: XGBoost and MLflow. Both are optional extensions.
+
+### Commands (Windows PowerShell, from the repo root)
+
+```powershell
+py -3.12 -m venv .venv
+```
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+```powershell
+pip install -r requirements.txt
+```
+```powershell
+pip install -e .
+```
+```powershell
+python scripts/download_data.py
+```
+```powershell
+python scripts/investigate_data.py
+```
+```powershell
+python scripts/clean_data.py
+```
+```powershell
+python scripts/prepare_data.py
+```
+```powershell
+pytest --cov=src --cov-report=term-missing
+```
+
+Each script does one job:
+
+| Script | What it does |
+|---|---|
+| `download_data.py` | Fetches the CSV and verifies its SHA-256 against the config. |
+| `investigate_data.py` | Writes `reports/data_investigation.md`. |
+| `clean_data.py` | Writes `data/processed/telco_churn_clean.csv` and `reports/data_cleaning.md`. |
+| `prepare_data.py` | Freezes the train/test split, runs the leakage audit and writes `reports/data_validation_report.md`. It exits with code 1 if any check fails. |
+
+To re-execute a notebook:
+
+```powershell
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=1200 notebooks/03_feature_engineering.ipynb
+```
+
+Notebook 03 takes a few minutes because it runs cross-validation.
+
+## 4. Repository map
+
+```
+configs/config.yaml            single source of truth: paths, URL + SHA-256, schema/roles, seed,
+                               split, preprocessing, feature_engineering
+src/config.py                  load_config / get_config -> frozen ProjectConfig (validated)
+src/data/load_data.py          load_raw_data (na_filter=False: blanks stay visible), file_sha256
+src/data/validate_data.py      raw-data checks (errors/warnings) + post-split leakage audit (audit_split)
+src/data/profile_data.py       column_overview, target_distribution, duplicate_summary, ...
+src/data/clean_data.py         clean_raw_data (logged, row-wise), check_clean_data, split_features_target
+src/data/split_data.py         split_train_test (stratified, seeded) -> DataSplit
+src/data/prepare_data.py       prepare_train_test, save_split, load_split (test guarded), manifest
+src/features/feature_engineering.py  ChurnFeatureEngineer + ENGINEERED_FEATURES catalogue
+src/features/preprocessing.py  build_preprocessor (ColumnTransformer), build_feature_pipeline
+src/visualization/eda.py       churn_rate_by, cramers_v, tenure_bands, plot_* helpers, palette
+scripts/                       download_data, investigate_data, clean_data, prepare_data
+notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
+                               (all executed, outputs saved; exploration only, nothing imports them)
+tests/                         121 tests (conftest builds a synthetic raw frame from the real schema)
+reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
+                               figures/ (01_*, 02_01..02_14, 03_*)
+docs/                          milestone_1..3_report.md, this file
+data/raw/                      downloaded CSV (git-ignored)
+data/processed/                clean CSV, train.csv, test.csv (git-ignored);
+                               split_manifest.json (committed)
+models/                        empty; trained pipelines go here (Milestone 6)
+```
+
+Tests per file: `test_preprocessing` 35, `test_data_validation` 25,
+`test_clean_data` 16, `test_load_data` 13, `test_prepare_data` 11,
+`test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5.
+
+## 5. The data
+
+- **Source:** IBM `telco-customer-churn-on-icp4d`, file `Telco-Customer-Churn.csv`.
+  It is 970,457 bytes, SHA-256 `16320c9c…5e91` (the full value is in the config).
+- **Shape:** 7,043 rows × 21 columns.
+- **Target:** `Churn` Yes/No, with 1,869 churned (**26.54%**).
+- **Column roles** (declared in the config; the config loader rejects the
+  identifier or the target if they are listed as features):
+  - **Identifier:** `customerID`. It is unique for every row, so it is
+    **excluded from features** and kept only for traceability.
+  - **Numerical:** `tenure`, `MonthlyCharges`, `TotalCharges`.
+  - **Categorical (16):** `gender`, `SeniorCitizen`, `Partner`, `Dependents`,
+    `PhoneService`, `MultipleLines`, `InternetService`, `OnlineSecurity`,
+    `OnlineBackup`, `DeviceProtection`, `TechSupport`, `StreamingTV`,
+    `StreamingMovies`, `Contract`, `PaperlessBilling`, `PaymentMethod`.
+
+**Raw-data facts** (verified in code):
+
+- **`TotalCharges` is text**, because 11 cells are `" "`. Those 11 are exactly
+  the customers with `tenure == 0`.
+- **No other missing values.** There are no exact duplicates and no duplicate IDs.
+- **22 rows (42 involved, in 20 groups) match another row in every column
+  except `customerID`.** All of them have `tenure == 1`. They are distinct
+  customers, so they are kept.
+- **`SeniorCitizen` is stored as 0/1**; every other binary column uses Yes/No.
+- **"No internet service" / "No phone service" are structural levels.** They
+  match `InternetService == "No"` / `PhoneService == "No"` exactly.
+- **`TotalCharges` ≈ `tenure × MonthlyCharges`** (correlation 0.9996).
+
+**Frozen split** (`data/processed/split_manifest.json`, created with
+`train_test_split(test_size=0.20, random_state=42, stratify=y)`):
+
+| Set | Rows | Churned | Churn rate |
+|---|---:|---:|---:|
+| train | 5,634 | 1,495 | 26.54% |
+| test | 1,409 | 374 | 26.54% |
+
+## 6. Key decisions and why
+
+| Decision | Reason |
+|---|---|
+| Load the raw file with `na_filter=False` | blanks stay as text and stay visible to validation; pandas never invents NaN |
+| Raw validation has two severities, **error** and **warning** | errors mean "not the dataset we expect", so stop; warnings are known quality issues that cleaning handles |
+| An exact duplicate row is a warning, not an error (changed in M2) | cleaning can drop the copy with a logged count. An ID shared by *different* rows is still an error |
+| Cleaning uses only **row-wise, deterministic** rules and runs before the split | it learns no statistic, so it cannot leak; a test shows cleaning a subset gives the same rows as cleaning everything |
+| Blank `TotalCharges` with `tenure == 0` becomes **0.0** | the customer has not been billed yet, so 0.0 is the true value, not an estimate. A blank on a billed customer would stay NaN for the training-fitted imputer |
+| `SeniorCitizen` 0/1 becomes No/Yes and is treated as categorical | it is a flag, not a quantity |
+| Every cleaning step is logged with its row count and reason | nothing is discarded silently. On the real data, 0 of 7,043 rows were removed |
+| EDA uses the **training split only** | analysis that shapes modelling choices must not see test rows |
+| Preprocessing is a `ColumnTransformer` inside a `Pipeline`: median imputation + `StandardScaler` for numbers; most-frequent imputation + `OneHotEncoder(handle_unknown="ignore")` for categories | all learned statistics are fitted on `X_train` only, and unseen categories become all-zero columns instead of errors |
+| The one-hot encoder does not drop a reference level | with `handle_unknown="ignore"`, a dropped level would look the same as an unseen one; the regularised models cope with the redundant column |
+| `ChurnFeatureEngineer` is **stateless** and is the first pipeline step | it learns nothing in `fit` and is never given the target, so training and inference compute features identically |
+| Enabled engineered features: only **`tenure_group`** (bands 0-12 … 49-60, 61+), plus collapsing the "No … service" levels to "No" | in train-only repeated 5-fold CV (15 paired folds), only `tenure_group` helped logistic regression: **+0.0019 ROC-AUC, better in 11/15 folds**. `monthly_charge_change`, `contract_months`, `is_auto_payment` and `addon_service_count` were neutral or negative, so they stay implemented and tested but switched off. Random Forest gained from none of them. All effects are tiny next to the fold spread (SD ≈ 0.012) |
+| The split is frozen once, with a manifest of ID fingerprints | no later script can silently re-draw it, and tampering is detected |
+| `load_split("test")` raises `HeldOutTestAccessError` unless `final_evaluation=True` | keeps the test set isolated until the final evaluation. It is a convention that prevents accidents, not security |
+| Chart colours: Retained = blue `#257de0`, Churned = orange `#f47230`, used consistently; correlations use a blue–grey–red diverging scale | follows the dataviz reference palette; the colours never swap between charts |
+
+## 7. Leakage audit (Milestone 3)
+
+The result is **PASSED: 9 PASS, 1 WARN, 0 FAIL**. The full report is in
+`reports/data_validation_report.md`.
+
+- **PASS:**
+  - identifier and target are excluded from `X`
+  - no shared rows or customer IDs between train and test
+  - test share is 0.2001
+  - churn rate is 26.54% in all, train and test
+  - the split is reproducible
+  - target-leakage screen: the strongest single feature, `Contract`, has
+    univariate AUC 0.740, against a 0.95 threshold
+  - engineered features are built only from input columns
+  - the scaler was fitted on 5,634 rows, the training size, not 7,043
+- **WARN:** 13 test rows (0.92%) match a training row from a *different*
+  customer. Their labels agree only 53% of the time, so they don't give the
+  model the answer. They are kept and documented.
+- **Residual risk:** the data is a single snapshot. For churners, `tenure` and
+  `TotalCharges` stop at the month they left. This is inherent to the data, not
+  a pipeline leak.
+
+## 8. Rules the code follows (keep them in Milestone 4+)
+
+1. **Never fit anything on test data.** Model selection, tuning and feature
+   selection use **cross-validation on the training split** only. Read the
+   training data with `load_split("train")`. Call
+   `load_split("test", final_evaluation=True)` exactly once, for the final
+   evaluation in Milestone 5.
+2. **Every learned transformation lives inside the sklearn `Pipeline`.** Build
+   models as `Pipeline(build_feature_pipeline(config).steps + [("model", estimator)])`.
+3. **Use `config.random_seed` (42)** for every source of randomness: models, CV
+   splitters, any sampling.
+4. **Settings live in `configs/config.yaml`** and are read through `get_config()`;
+   nothing is hard-coded. Add new sections the same way: a frozen dataclass
+   in `src/config.py`, a validated `_require`, and a test.
+5. **Reusable code goes in `src/`, with tests.** Notebooks only call it and
+   interpret the results.
+6. **Report only executed results.** When a test fails, say so and show the output.
+
+## 9. Ready-made APIs for Milestone 4
+
+```python
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+
+from src.config import get_config
+from src.data.prepare_data import load_split
+from src.features.preprocessing import build_feature_pipeline
+
+config = get_config()
+X_train, y_train, train_ids = load_split("train", config)      # 5,634 rows
+pipeline = Pipeline(build_feature_pipeline(config).steps + [("model", LogisticRegression(max_iter=2000))])
+# build_feature_pipeline(config, engineer_features=False) -> without the engineering step
+```
+
+- **Output width:** the default feature pipeline produces 45 model columns;
+  without engineering it is 46, and with all 5 engineered features it is 49.
+- **Feature names:** call `get_feature_names_out()` on the fitted pipeline.
+
+## 10. Open items for the next milestones
+
+- **Milestone 4:**
+  - Train Logistic Regression and Random Forest on the training split, with
+    stratified CV for selection and tuning.
+  - Decide **per model** whether to use the engineering step. Random Forest
+    showed no benefit; settle it with CV.
+  - Handle the class imbalance (26.5%), for example with `class_weight`, and
+    compare it in CV.
+  - Choose the CV metrics: ROC-AUC, PR-AUC, recall, precision and F1, not
+    accuracy alone.
+  - Optional extension: XGBoost.
+- **Milestone 5:** a single final evaluation on the test split, with
+  confusion matrices, ROC/PR curves and the model comparison.
+- **Milestone 6:** save the complete fitted pipeline with joblib in
+  `models/`, reload it, and add a prediction entry point for new customers
+  (it must handle unseen categories).
+- **Housekeeping:**
+  - LF/CRLF warnings on commit are cosmetic; a `.gitattributes` would silence them.
+  - Package versions are ranges; an exact lock file is optional.
+  - `src` is an unusual name for an installed package. It follows the owner's
+    required file layout.
