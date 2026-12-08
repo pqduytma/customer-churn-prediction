@@ -5,12 +5,21 @@ A binary classifier that predicts whether a telecom customer will churn
 [IBM Telco Customer Churn](https://github.com/IBM/telco-customer-churn-on-icp4d)
 dataset: 7,043 customers and 21 columns.
 
-> **Status: Milestone 5 approved, model evaluation on the held-out test set.**
-> Inference for new customers comes in Milestone 6.
-> Evaluation results: [`docs/milestone_5_report.md`](docs/milestone_5_report.md) and
-> [`reports/model_evaluation_report.md`](reports/model_evaluation_report.md).
-> Training results: [`docs/milestone_4_report.md`](docs/milestone_4_report.md) and
-> [`reports/model_training_report.md`](reports/model_training_report.md).
+> **Status: Milestones 1–5 approved.** Next: Milestone 6, model persistence and
+> inference for new customers.
+
+| Milestone | What it delivered | Reports |
+|---|---|---|
+| 1. Dataset investigation | data profile, schema, validation rules | [milestone 1](docs/milestone_1_report.md), [data investigation](reports/data_investigation.md) |
+| 2. Cleaning, preprocessing, EDA | logged cleaning, train-only EDA, `ColumnTransformer` | [milestone 2](docs/milestone_2_report.md), [data cleaning](reports/data_cleaning.md) |
+| 3. Feature engineering, leakage prevention | frozen split, guarded test set, leakage audit | [milestone 3](docs/milestone_3_report.md), [validation report](reports/data_validation_report.md) |
+| 4. Model training | Logistic Regression + Random Forest selected by train-only CV | [milestone 4](docs/milestone_4_report.md), [training report](reports/model_training_report.md) |
+| 5. Evaluation and comparison | one test-set evaluation, thresholds from training data, recommendation | [milestone 5](docs/milestone_5_report.md), [evaluation report](reports/model_evaluation_report.md) |
+
+**Current result (test set, 1,409 customers):** Logistic Regression ROC-AUC 0.840 /
+PR-AUC 0.627, Random Forest ROC-AUC 0.843 / PR-AUC 0.650. Random Forest at
+threshold 0.50 is recommended by a rule fixed before the test run; the evidence
+is weak and the two models are practically equivalent (see the evaluation report).
 
 **Resuming work?** Start with [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md). It covers the status, decisions, rules and next steps.
 

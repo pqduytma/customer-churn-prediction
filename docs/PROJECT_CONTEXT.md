@@ -27,18 +27,39 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 
 ## 2. Status
 
-| Milestone | Status | Commit |
-|---|---|---|
-| 1. Project initialisation and dataset investigation | approved | `a0e3416`, restructured in `90bfe08` |
-| 2. Data cleaning, preprocessing and EDA | approved | `0c98c3c` |
-| 3. Feature engineering and leakage prevention | approved | `3d3f0b3` |
-| 4. Logistic Regression and Random Forest training | approved | `2582f2d` |
-| 5. Model evaluation and comparison | **approved** | `e823f0f` |
-| 6. Model persistence and inference | **next**, not started | – |
-| 7. Automated testing and documentation | pending | – |
-| 8. Final project audit | pending | – |
+| Milestone | Status | Commit | Reports |
+|---|---|---|---|
+| 1. Project initialisation and dataset investigation | approved | `a0e3416`, restructured in `90bfe08` | `docs/milestone_1_report.md`, `reports/data_investigation.md` |
+| 2. Data cleaning, preprocessing and EDA | approved | `0c98c3c` | `docs/milestone_2_report.md`, `reports/data_cleaning.md` |
+| 3. Feature engineering and leakage prevention | approved | `3d3f0b3` | `docs/milestone_3_report.md`, `reports/data_validation_report.md` |
+| 4. Logistic Regression and Random Forest training | approved | `2582f2d` | `docs/milestone_4_report.md`, `reports/model_training_report.md` |
+| 5. Model evaluation and comparison | approved | `e823f0f` | `docs/milestone_5_report.md`, `reports/model_evaluation_report.md` |
+| 6. Model persistence and inference | **next**, not started | – | – |
+| 7. Automated testing and documentation | pending | – | – |
+| 8. Final project audit | pending | – | – |
+
+Docs-only commits: `7965ba1` added this file; `1066239` and `33265a1` recorded the
+M4 and M5 commit hashes here.
 
 Test suite after Milestone 5: **187 passed**, 95% line coverage of `src/` (156 after M4, 121 at `3d3f0b3`).
+
+### Progress so far, in one paragraph per milestone
+
+1. **Investigation:** 7,043 customers × 21 columns, 26.54% churn; `TotalCharges` is
+   text with 11 blanks (all `tenure == 0`); `customerID` unique, so never a feature.
+2. **Cleaning and EDA:** row-wise, logged cleaning (0 rows removed); EDA on the
+   training split only; preprocessing as an sklearn `ColumnTransformer`.
+3. **Features and leakage:** split frozen with a manifest (5,634 train / 1,409 test);
+   test split guarded by `load_split`; leakage audit 9 PASS / 1 WARN / 0 FAIL; only
+   `tenure_group` kept as an engineered feature.
+4. **Training:** Logistic Regression (16 candidates) and Random Forest (216) selected
+   by 5-fold CV on the training split; 15-fold CV ROC-AUC 0.8455 vs 0.8482, no
+   winner declared; pipelines saved to `models/`.
+5. **Evaluation:** thresholds from out-of-fold training predictions (LR 0.52, RF
+   0.50), then one test-set pass. Test PR-AUC 0.627 vs 0.650, ROC-AUC 0.840 vs
+   0.843. Random Forest @ 0.50 recommended by the pre-declared rule, on weak
+   evidence (the gap is not reproduced out of fold); the models are practically
+   equivalent.
 
 ## 3. Location and environment
 
