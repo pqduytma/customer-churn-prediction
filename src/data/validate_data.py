@@ -3,10 +3,11 @@
 Each check returns a list of :class:`ValidationIssue`. There are two severities:
 
 * ``error``: the file is not the dataset this project was built for (wrong
-  columns, duplicated customers, unknown target labels, impossible values).
+  columns, one ID on different rows, unknown target labels, impossible values).
   Nothing downstream should run on it.
 * ``warning``: a known data-quality problem that preprocessing must handle
-  (blank ``TotalCharges``, stray whitespace, rows identical apart from the ID).
+  (blank ``TotalCharges``, stray whitespace, exact duplicate rows,
+  rows identical apart from the ID).
 
 ``validate_raw_data`` runs every check and returns one report, so a bad file
 shows all of its problems at once instead of one per run.
@@ -109,7 +110,9 @@ def check_identifier(df: pd.DataFrame, schema: SchemaConfig) -> list[ValidationI
     column = schema.identifier_column
     if column not in df.columns:
         return []
-    ids = _text(df[column])
+    # Exact duplicate rows are reported by check_duplicates and removed in
+    # cleaning; only an ID shared by *different* rows is a conflict here.
+    ids = _text(df.loc[~df.duplicated(), column])
     issues = []
     blank = int((ids == "").sum())
     if blank:
@@ -211,13 +214,16 @@ def check_numeric_ranges(df: pd.DataFrame, schema: SchemaConfig) -> list[Validat
 
 
 def check_duplicates(df: pd.DataFrame, schema: SchemaConfig) -> list[ValidationIssue]:
-    """Exact duplicate rows are an error. Rows identical apart from the ID are a
-    warning: different customers can share every attribute, but they are worth
-    knowing about because they can sit on both sides of a train/test split."""
+    """Both are warnings. An exact duplicate row (ID included) is the same record
+    twice: cleaning drops the copy and logs it. Rows identical apart from the ID
+    are different customers who can share every attribute; they are worth knowing
+    about because they can sit on both sides of a train/test split."""
     issues = []
     exact = int(df.duplicated().sum())
     if exact:
-        issues.append(ValidationIssue("duplicates", "error", f"{exact} exact duplicate rows", exact))
+        issues.append(
+            ValidationIssue("duplicates", "warning", f"{exact} exact duplicate rows (ID included)", exact)
+        )
     attribute_columns = [c for c in df.columns if c != schema.identifier_column]
     if attribute_columns:
         same_attributes = int(df.duplicated(subset=attribute_columns).sum())

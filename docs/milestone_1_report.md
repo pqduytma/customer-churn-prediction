@@ -30,16 +30,16 @@ The roles are declared in `configs/config.yaml`.
 **Errors:**
 - the file is empty
 - columns are missing or unexpected
-- a `customerID` is blank or duplicated
+- a `customerID` is blank, or shared by rows that differ
 - the target has labels other than Yes/No
 - a numerical column holds non-blank text
 - negative `tenure` or `TotalCharges`
 - `MonthlyCharges` ≤ 0
 - `tenure` is not a whole number
-- exact duplicate rows
 
 **Warnings:**
 - blanks in a numerical column
+- exact duplicate rows, ID included (changed from an error in Milestone 2, so cleaning can drop the copy)
 - rows that are identical except for the ID
 - leading or trailing whitespace in text values
 

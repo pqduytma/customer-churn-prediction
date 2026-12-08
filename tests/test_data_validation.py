@@ -98,9 +98,17 @@ class TestNumericColumns:
 
 
 class TestDuplicates:
-    def test_exact_duplicate_rows_are_errors(self, raw_frame, schema):
+    def test_exact_duplicate_rows_are_a_warning_not_an_id_conflict(self, raw_frame, schema):
         frame = pd.concat([raw_frame, raw_frame.iloc[[0]]], ignore_index=True)
-        assert ("duplicates", "error") in checks(check_duplicates(frame, schema))
+        report = validate_raw_data(frame, schema)
+        assert checks(report.issues) == [("duplicates", "warning")]
+        assert report.is_valid
+
+    def test_same_id_on_different_rows_is_still_an_error(self, raw_frame, schema):
+        conflicting = raw_frame.iloc[[0]].copy()
+        conflicting["tenure"] = 99
+        frame = pd.concat([raw_frame, conflicting], ignore_index=True)
+        assert ("identifier", "error") in checks(validate_raw_data(frame, schema).issues)
 
     def test_rows_identical_except_id_are_a_warning(self, raw_frame, schema):
         copy = raw_frame.iloc[[0]].copy()

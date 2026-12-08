@@ -42,6 +42,17 @@ class SchemaConfig:
         return frozenset({self.target_positive_label, self.target_negative_label})
 
 
+VALID_NUMERICAL_IMPUTATION = frozenset({"mean", "median"})
+VALID_CATEGORICAL_IMPUTATION = frozenset({"most_frequent", "constant"})
+
+
+@dataclass(frozen=True)
+class PreprocessingConfig:
+    numerical_imputation: str
+    categorical_imputation: str
+    scale_numerical: bool
+
+
 @dataclass(frozen=True)
 class ProjectConfig:
     random_seed: int
@@ -53,6 +64,8 @@ class ProjectConfig:
     figures_dir: Path
     models_dir: Path
     schema: SchemaConfig
+    test_size: float
+    preprocessing: PreprocessingConfig
 
 
 def _require(section: dict[str, Any], key: str, where: str) -> Any:
@@ -106,6 +119,26 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
     )
     _check_schema(schema)
 
+    split = _require(raw, "split", "config")
+    test_size = float(_require(split, "test_size", "split"))
+    if not 0.0 < test_size < 1.0:
+        raise ConfigError(f"split.test_size must be between 0 and 1, got {test_size}")
+
+    prep = _require(raw, "preprocessing", "config")
+    preprocessing = PreprocessingConfig(
+        numerical_imputation=_require(prep, "numerical_imputation", "preprocessing"),
+        categorical_imputation=_require(prep, "categorical_imputation", "preprocessing"),
+        scale_numerical=bool(_require(prep, "scale_numerical", "preprocessing")),
+    )
+    if preprocessing.numerical_imputation not in VALID_NUMERICAL_IMPUTATION:
+        raise ConfigError(
+            f"preprocessing.numerical_imputation must be one of {sorted(VALID_NUMERICAL_IMPUTATION)}"
+        )
+    if preprocessing.categorical_imputation not in VALID_CATEGORICAL_IMPUTATION:
+        raise ConfigError(
+            f"preprocessing.categorical_imputation must be one of {sorted(VALID_CATEGORICAL_IMPUTATION)}"
+        )
+
     return ProjectConfig(
         random_seed=int(_require(project, "random_seed", "project")),
         raw_data_path=root / _require(data, "raw_path", "data"),
@@ -116,6 +149,8 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         figures_dir=root / _require(reports, "figures_dir", "reports"),
         models_dir=root / _require(models, "dir", "models"),
         schema=schema,
+        test_size=test_size,
+        preprocessing=preprocessing,
     )
 
 

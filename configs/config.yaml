@@ -54,3 +54,14 @@ schema:
     - Contract
     - PaperlessBilling
     - PaymentMethod
+
+split:
+  # Held-out share for the final test set. Stratified on the target and seeded
+  # with project.random_seed. Every fitted statistic is learned on the rest.
+  test_size: 0.2
+
+preprocessing:
+  # Fitted inside the sklearn Pipeline on training rows only.
+  numerical_imputation: median        # robust to the right-skew of TotalCharges
+  categorical_imputation: most_frequent
+  scale_numerical: true               # standardise for linear models; harmless for trees

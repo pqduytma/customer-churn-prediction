@@ -5,8 +5,8 @@ A binary classifier that predicts whether a telecom customer will churn
 [IBM Telco Customer Churn](https://github.com/IBM/telco-customer-churn-on-icp4d)
 dataset: 7,043 customers and 21 columns.
 
-> **Status: Milestone 1, project initialization and dataset investigation.**
-> Preprocessing, modelling, evaluation and inference come in later milestones.
+> **Status: Milestone 2, data cleaning, EDA and preprocessing.**
+> Feature engineering, modelling, evaluation and inference come in later milestones.
 
 ## Project structure
 
@@ -17,14 +17,20 @@ src/                       reusable package code (import as `src.…`)
   data/load_data.py        loads the raw CSV as-is (no cleaning, blanks kept visible)
   data/validate_data.py    schema and data-quality checks -> errors / warnings report
   data/profile_data.py     dtypes, missing/blank values, duplicates, target, identifier profile
+  data/clean_data.py       logged, row-wise cleaning; features/target split (ID excluded)
+  data/split_data.py       stratified, seeded train/test split
+  features/preprocessing.py  ColumnTransformer: impute + scale numbers, impute + one-hot categories
+  visualization/eda.py     churn-rate tables, Cramér's V, consistent EDA plots
 scripts/
   download_data.py         downloads the dataset and verifies its checksum
   investigate_data.py      validates + profiles the data, writes reports/data_investigation.md
+  clean_data.py            cleans the data, writes data/processed/ and reports/data_cleaning.md
 notebooks/
-  01_data_exploration.ipynb  raw-data investigation (executed, outputs saved)
+  01_data_exploration.ipynb   raw-data investigation (executed, outputs saved)
+  02_data_preprocessing.ipynb cleaning, EDA, preprocessing + leakage audit (executed)
 tests/                     pytest suite (synthetic data + checks on the real file)
 data/raw/                  downloaded CSV (git-ignored)
-data/processed/            cleaned data (later milestones, git-ignored)
+data/processed/            cleaned data (git-ignored, rebuilt by scripts/clean_data.py)
 reports/                   generated reports and figures
 models/                    saved pipelines (later milestones)
 docs/                      milestone reports
@@ -76,11 +82,42 @@ file whose SHA-256 differs from `configs/config.yaml`. The second validates the
 data and writes `reports/data_investigation.md`. It exits with code 1 if
 validation finds errors.
 
-To re-run the notebook end to end:
+## Clean the data and run the EDA
+
+```powershell
+python scripts/clean_data.py
+```
+
+```powershell
+jupyter nbconvert --to notebook --execute --inplace notebooks/02_data_preprocessing.ipynb
+```
+
+The first writes `data/processed/telco_churn_clean.csv` and the cleaning log
+`reports/data_cleaning.md`. The second re-runs the EDA and regenerates
+`reports/figures/02_*.png`. To re-run the Milestone 1 notebook:
 
 ```powershell
 jupyter nbconvert --to notebook --execute --inplace notebooks/01_data_exploration.ipynb
 ```
+
+## Preprocessing and leakage prevention
+
+- **Cleaning** (`src/data/clean_data.py`) uses only deterministic, row-wise rules:
+  type conversion, `TotalCharges` blank → 0.0 for `tenure == 0`, `SeniorCitizen`
+  0/1 → No/Yes, and target Yes/No → 1/0. No statistic is learned, so it is safe
+  before the split. Every change is logged with a count and a reason, and no
+  record is removed without one.
+- **Split** (`src/data/split_data.py`) is stratified on churn and seeded. EDA uses
+  the training split only.
+- **Preprocessing** (`src/features/preprocessing.py`) is an unfitted
+  `ColumnTransformer`:
+  - numerical features: median imputation, then `StandardScaler`
+  - categorical features: most-frequent imputation, then
+    `OneHotEncoder(handle_unknown="ignore")`
+
+  Put it first in a `Pipeline` with the model. `fit` on training data learns
+  every statistic; test data and new customers are only transformed. Unseen
+  categories become all-zero columns instead of errors.
 
 ## Run the tests
 
@@ -106,4 +143,7 @@ the notebook for the findings. In short:
 - **`TotalCharges`:** read as text because 11 values are blank. Those are exactly
   the customers with `tenure == 0`.
 - No missing values otherwise, no duplicate rows or IDs. 22 rows match another
-  row in every column except the ID (all `tenure == 1`).
+  row in every column except the ID (all `tenure == 1`); they are kept.
+
+Business observations from the EDA, such as churn by contract, tenure, internet
+service and payment method, are in `docs/milestone_2_report.md`.
