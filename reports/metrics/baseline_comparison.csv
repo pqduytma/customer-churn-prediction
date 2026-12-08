@@ -1,0 +1,9 @@
+model,kind,split,roc_auc,average_precision
+majority_class,baseline,train_out_of_fold,0.499903,0.265316
+contract_only,baseline,train_out_of_fold,0.737050,0.417040
+logistic_regression,evaluated,train_out_of_fold,0.845222,0.658019
+random_forest,evaluated,train_out_of_fold,0.846343,0.656911
+majority_class,baseline,test,0.500000,0.265436
+contract_only,baseline,test,0.737484,0.413535
+logistic_regression,evaluated,test,0.839577,0.626616
+random_forest,evaluated,test,0.843273,0.650248

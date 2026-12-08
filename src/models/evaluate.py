@@ -37,7 +37,10 @@ import pandas as pd
 import sklearn
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
-from sklearn.base import clone
+from sklearn.base import BaseEstimator, clone
+from sklearn.compose import ColumnTransformer
+from sklearn.dummy import DummyClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
@@ -52,8 +55,10 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import cross_val_predict
 from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
 
 from src.config import ProjectConfig, get_config
+from src.data.load_data import file_sha256
 from src.data.prepare_data import ids_fingerprint, load_split
 from src.models.train import make_cv
 from src.visualization.eda import GRID_COLOR, TEXT_PRIMARY, TEXT_SECONDARY, apply_style, save_figure
@@ -179,6 +184,31 @@ def out_of_fold_probabilities(
     return proba[:, 1]
 
 
+# --------------------------------------------------------------------------- baselines
+
+
+BASELINE_DESCRIPTIONS = {
+    "majority_class": "predicts the training churn rate for every customer (no skill)",
+    "contract_only": "logistic regression on the one-hot Contract column alone (churn rate per contract type)",
+}
+
+
+def build_baseline(name: str, random_seed: int) -> BaseEstimator:
+    """An unfitted reference model. Baselines are reported, never recommended."""
+    if name == "majority_class":
+        return DummyClassifier(strategy="prior")
+    if name == "contract_only":
+        select = ColumnTransformer([("contract", OneHotEncoder(handle_unknown="ignore"), ["Contract"])],
+                                   remainder="drop")
+        return Pipeline([("preprocess", select), ("model", LogisticRegression(random_state=random_seed))])
+    raise ValueError(f"unknown baseline {name!r}; known: {sorted(BASELINE_DESCRIPTIONS)}")
+
+
+def ranking_metrics(y_true: Sequence[int], score: Sequence[float]) -> dict[str, float]:
+    return {"roc_auc": float(roc_auc_score(y_true, score)),
+            "average_precision": float(average_precision_score(y_true, score))}
+
+
 # --------------------------------------------------------------------------- bootstrap
 
 
@@ -297,13 +327,21 @@ class EvaluationRun:
     paired: pd.DataFrame
     decision: Decision
     events: list[str] = field(default_factory=list)   # order of operations, for the audit trail
+    # Threshold-free scores of the baselines and the evaluated models, out of fold on training and on test.
+    baselines: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # SHA-256 of each evaluated pipeline file (None when the pipeline was passed in memory).
+    pipeline_sha256: dict[str, str | None] = field(default_factory=dict)
+
+
+def model_path(config: ProjectConfig, name: str) -> Path:
+    return config.models_dir / f"{name}.joblib"
 
 
 def load_models(config: ProjectConfig, names: Sequence[str] | None = None) -> dict[str, Pipeline]:
     names = names or config.evaluation.models
     models = {}
     for name in names:
-        path = config.models_dir / f"{name}.joblib"
+        path = model_path(config, name)
         if not path.exists():
             raise FileNotFoundError(f"{path} not found. Run `python scripts/train_models.py` first.")
         models[name] = joblib.load(path)
@@ -325,7 +363,15 @@ def run_evaluation(
     config = config or get_config()
     evaluation = config.evaluation
     events: list[str] = []
-    models = dict(models or load_models(config))
+    if models is None:
+        # Pin exactly which files are evaluated (hashed before loading); packaging refuses any other file.
+        names = list(evaluation.models)
+        pipeline_sha256 = {name: file_sha256(model_path(config, name)) if model_path(config, name).exists() else None
+                           for name in names}
+        models = load_models(config, names)
+    else:
+        models = dict(models)
+        pipeline_sha256 = dict.fromkeys(models)
     if train is None:
         X_train, y_train, _ = load_split("train", config)
     else:
@@ -347,6 +393,20 @@ def run_evaluation(
         oof_curves[name] = curve
         oof_metrics[name] = {s: classification_metrics(y_train, oof, t) for s, t in thresholds[name].items()}
     events.append("thresholds fixed from out-of-fold training predictions")
+
+    # Baselines, fitted on the training split only (out of fold for the training score).
+    baseline_models: dict[str, BaseEstimator] = {}
+    baseline_rows: list[dict[str, Any]] = []
+    for name in evaluation.baselines:
+        estimator = build_baseline(name, config.random_seed)
+        oof = out_of_fold_probabilities(estimator, X_train, y_train, config)
+        baseline_models[name] = clone(estimator).fit(X_train, y_train)
+        baseline_rows.append({"model": name, "kind": "baseline", "split": "train_out_of_fold",
+                              **ranking_metrics(y_train, oof)})
+    for name in oof_curves:
+        baseline_rows.append({"model": name, "kind": "evaluated", "split": "train_out_of_fold",
+                              "roc_auc": oof_metrics[name][DEFAULT]["roc_auc"],
+                              "average_precision": oof_metrics[name][DEFAULT]["average_precision"]})
 
     # 2. The test split, once.
     if test is None:
@@ -371,6 +431,14 @@ def run_evaluation(
             comparison_rows.append({"model": name, "threshold_setting": setting, **m})
     comparison = pd.DataFrame(comparison_rows)
 
+    for name, estimator in baseline_models.items():
+        baseline_rows.append({"model": name, "kind": "baseline", "split": "test",
+                              **ranking_metrics(y_test, estimator.predict_proba(X_test)[:, 1])})
+    for name, r in results.items():
+        baseline_rows.append({"model": name, "kind": "evaluated", "split": "test",
+                              "roc_auc": r.test_metrics[DEFAULT]["roc_auc"],
+                              "average_precision": r.test_metrics[DEFAULT]["average_precision"]})
+
     probas = {name: r.test_proba for name, r in results.items()}
     selected = {name: r.thresholds[SELECTED] for name, r in results.items()}
     bootstrap_ci, paired = bootstrap_metrics(
@@ -392,6 +460,8 @@ def run_evaluation(
         paired=paired,
         decision=decision,
         events=events,
+        pipeline_sha256=pipeline_sha256,
+        baselines=pd.DataFrame(baseline_rows, columns=["model", "kind", "split", "roc_auc", "average_precision"]),
     )
 
 
@@ -571,11 +641,16 @@ def evaluation_record(run: EvaluationRun) -> dict[str, Any]:
         "bootstrap": {"n_resamples": evaluation.bootstrap_resamples, "confidence": evaluation.bootstrap_confidence},
         "models": {
             name: {
+                "pipeline_sha256": run.pipeline_sha256.get(name),
                 "thresholds": r.thresholds,
                 "oof_metrics": r.oof_metrics,
                 "test_metrics": r.test_metrics,
             }
             for name, r in run.models.items()
+        },
+        "baselines": {
+            "description": {name: BASELINE_DESCRIPTIONS[name] for name in evaluation.baselines},
+            "scores": run.baselines.to_dict("records"),
         },
         "decision": {
             "rule": {"primary_metric": evaluation.primary_metric,
@@ -602,6 +677,9 @@ def save_evaluation_outputs(run: EvaluationRun) -> dict[str, Path]:
     if not run.paired.empty:
         paths["test_paired_differences"] = metrics_dir / "test_paired_differences.csv"
         run.paired.to_csv(paths["test_paired_differences"], index=False, float_format="%.6f")
+    if not run.baselines.empty:
+        paths["baseline_comparison"] = metrics_dir / "baseline_comparison.csv"
+        run.baselines.to_csv(paths["baseline_comparison"], index=False, float_format="%.6f")
     paths["oof_threshold_curves"] = metrics_dir / "oof_threshold_curves.csv"
     pd.concat([r.oof_curve.assign(model=name) for name, r in run.models.items()], ignore_index=True)[
         ["model", "threshold", "precision", "recall", "f1", "accuracy", "flagged_share", "tp", "fp", "fn"]

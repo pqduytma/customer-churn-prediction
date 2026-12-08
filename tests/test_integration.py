@@ -265,12 +265,12 @@ def test_inference_on_raw_records_reproduces_the_evaluation(workflow):
     name = workflow.evaluation.decision.recommended
     evaluated = pd.Series(workflow.evaluation.models[name].test_proba,
                           index=workflow.prepared.test_ids.to_numpy())
-    by_id = predictions.set_index(schema.identifier_column)["churn_probability"]
+    by_id = predictions.set_index(schema.identifier_column)["churn_score"]
     assert len(by_id) == len(evaluated)
     np.testing.assert_allclose(by_id.loc[evaluated.index].to_numpy(), evaluated.to_numpy(), rtol=0, atol=1e-12)
 
     threshold = workflow.bundle["threshold"]
-    assert (predictions["churn_prediction"] == (predictions["churn_probability"] >= threshold)).all()
+    assert (predictions["churn_prediction"] == (predictions["churn_score"] >= threshold)).all()
     assert set(predictions["churn_label"]) <= {schema.target_positive_label, schema.target_negative_label}
     assert (predictions["unseen_categories"] == "").all()
     assert (predictions["imputed_features"] == "").all()       # blank TotalCharges at tenure 0 is 0.0, not imputed

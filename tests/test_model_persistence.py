@@ -39,6 +39,7 @@ from src.models.predict import (
 )
 from src.models.train import (
     Candidate,
+    ProvenanceError,
     build_model_bundle,
     build_model_pipeline,
     known_categories,
@@ -139,6 +140,14 @@ class TestInferenceConfig:
             ({"model": "xgboost"}, "inference.model"),
             ({"threshold": "best_on_test"}, "inference.threshold"),
             ({"reference_rows": 0}, "inference.reference_rows"),
+            ({"max_missing_features": -1}, "inference.max_missing_features"),
+            ({"max_missing_features": 19}, "inference.max_missing_features"),
+            ({"max_missing_features": True}, "inference.max_missing_features"),
+            ({"numerical_limits": {"tenure": [0, 240], "MonthlyCharges": [0, 1000]}}, "inference.numerical_limits"),
+            ({"numerical_limits": {"tenure": [10, 5], "MonthlyCharges": [0, 1000], "TotalCharges": [0, 1]}},
+             "numerical_limits.tenure"),
+            ({"numerical_limits": {"tenure": [-1, 5], "MonthlyCharges": [0, 1000], "TotalCharges": [0, 1]}},
+             "numerical_limits.tenure"),
         ],
     )
     def test_invalid_values_are_rejected(self, tmp_path, change, message):
@@ -176,6 +185,14 @@ class TestBundle:
         X, _, _ = training_data
         assert bundle["known_categories"] == known_categories(X, config.schema.categorical_features)
         assert bundle["known_categories"]["Contract"] == sorted(LEVELS["Contract"])
+
+    def test_input_policy_and_training_ranges_are_stored(self, bundle, config, training_data):
+        X, _, _ = training_data
+        assert bundle["input_policy"]["max_missing_features"] == config.inference.max_missing_features
+        assert bundle["input_policy"]["numerical_limits"] == {
+            c: list(b) for c, b in config.inference.numerical_limits.items()}
+        assert bundle["numerical_ranges"] == {c: [float(X[c].min()), float(X[c].max())]
+                                              for c in config.schema.numerical_features}
 
     def test_reference_rows_are_recorded(self, bundle, config):
         assert len(bundle["reference_input"]) == config.inference.reference_rows
@@ -304,6 +321,11 @@ class TestValidateModel:
             (lambda b: {**b, "known_categories": {}}, "known_categories"),
             (lambda b: {**b, "environment": {**b["environment"], "scikit-learn": "0.24.2"}}, "scikit-learn 0.24.2"),
             (lambda b: {**b, "reference_proba": [p + 0.01 for p in b["reference_proba"]]}, "reference predictions"),
+            (lambda b: {**b, "format_version": 1}, "unsupported format"),
+            (lambda b: {**b, "numerical_ranges": {"tenure": [0, 72]}}, "numerical_ranges"),
+            (lambda b: {**b, "input_policy": {**b["input_policy"], "max_missing_features": 99}},
+             "max_missing_features"),
+            (lambda b: {**b, "input_policy": {**b["input_policy"], "numerical_limits": {}}}, "numerical_limits"),
         ],
     )
     def test_rejects_broken_bundles(self, bundle, config, mutate, message):
@@ -335,8 +357,8 @@ class TestPredict:
         assert list(result.columns) == ["customerID", *PREDICTION_COLUMNS]
         row = result.iloc[0]
         assert row["customerID"] == "9999-NEWCU"
-        assert 0.0 <= row["churn_probability"] <= 1.0
-        assert row["churn_prediction"] == int(row["churn_probability"] >= 0.5)
+        assert 0.0 <= row["churn_score"] <= 1.0
+        assert row["churn_prediction"] == int(row["churn_score"] >= 0.5)
         assert row["churn_label"] == ("Yes" if row["churn_prediction"] else "No")
         assert row["imputed_features"] == "" and row["unseen_categories"] == ""
 
@@ -344,14 +366,14 @@ class TestPredict:
         """Inference uses exactly the training feature schema: same probabilities as the raw pipeline."""
         X, _, _ = training_data
         result = predict(X, bundle)
-        np.testing.assert_allclose(result["churn_probability"], bundle["pipeline"].predict_proba(X)[:, 1],
+        np.testing.assert_allclose(result["churn_score"], bundle["pipeline"].predict_proba(X)[:, 1],
                                    rtol=0, atol=1e-12)
 
     def test_threshold_decides_the_class(self, bundle, training_data):
         X, _, _ = training_data
         result = predict(X, bundle)
         strict = predict(X, bundle, threshold=0.9)
-        np.testing.assert_array_equal(strict["churn_prediction"], (result["churn_probability"] >= 0.9).astype(int))
+        np.testing.assert_array_equal(strict["churn_prediction"], (result["churn_score"] >= 0.9).astype(int))
         assert strict["churn_prediction"].sum() <= result["churn_prediction"].sum()
         assert (strict["threshold"] == 0.9).all()
         with pytest.raises(ValueError, match="threshold"):
@@ -362,15 +384,15 @@ class TestPredict:
         many = predict([customer, customer], bundle)
         frame = predict(pd.DataFrame([customer]), bundle)
         assert len(one) == 1 and len(many) == 2 and len(frame) == 1
-        assert many["churn_probability"].nunique() == 1
-        assert frame["churn_probability"].iloc[0] == one["churn_probability"].iloc[0]
+        assert many["churn_score"].nunique() == 1
+        assert frame["churn_score"].iloc[0] == one["churn_score"].iloc[0]
 
     def test_column_order_and_extra_columns_do_not_matter(self, bundle, customer):
         shuffled = dict(reversed(list(customer.items())))
         extra = {**customer, "Churn": "Yes", "favourite_colour": "green"}
-        base = predict(customer, bundle)["churn_probability"].iloc[0]
-        assert predict(shuffled, bundle)["churn_probability"].iloc[0] == base
-        assert predict(extra, bundle)["churn_probability"].iloc[0] == base
+        base = predict(customer, bundle)["churn_score"].iloc[0]
+        assert predict(shuffled, bundle)["churn_score"].iloc[0] == base
+        assert predict(extra, bundle)["churn_score"].iloc[0] == base
         assert prepare_input(extra, bundle).dropped_columns == ["Churn", "favourite_colour"]
 
     def test_identifier_is_optional_and_never_a_feature(self, bundle, customer):
@@ -378,7 +400,7 @@ class TestPredict:
         other_id = {**customer, "customerID": "0000-OTHER"}
         result = predict(without, bundle)
         assert "customerID" not in result.columns
-        assert result["churn_probability"].iloc[0] == predict(other_id, bundle)["churn_probability"].iloc[0]
+        assert result["churn_score"].iloc[0] == predict(other_id, bundle)["churn_score"].iloc[0]
 
     def test_keeps_the_dataframe_index(self, bundle, customer):
         frame = pd.DataFrame([customer, customer], index=["a", "b"])
@@ -386,15 +408,15 @@ class TestPredict:
 
     def test_predict_one_returns_plain_python(self, bundle, customer):
         result = predict_one(customer, bundle)
-        assert isinstance(result["churn_probability"], float)
+        assert isinstance(result["churn_score"], float)
         assert isinstance(result["churn_prediction"], int)
         assert result["customerID"] == "9999-NEWCU"
 
     def test_loads_the_configured_model_when_none_is_given(self, bundle, config, customer, tmp_path):
         local = replace(config, models_dir=tmp_path)
         save_model(bundle, config=local)
-        assert predict(customer, config=local)["churn_probability"].iloc[0] == \
-            predict(customer, bundle)["churn_probability"].iloc[0]
+        assert predict(customer, config=local)["churn_score"].iloc[0] == \
+            predict(customer, bundle)["churn_score"].iloc[0]
 
 
 class TestInputCleaning:
@@ -416,14 +438,14 @@ class TestInputCleaning:
         assert prepared.loc[prepared.index[0], "TotalCharges"] == 0.0
 
     def test_senior_citizen_codes_and_labels_are_equivalent(self, bundle, customer):
-        scores = {value: predict({**customer, "SeniorCitizen": value}, bundle)["churn_probability"].iloc[0]
+        scores = {value: predict({**customer, "SeniorCitizen": value}, bundle)["churn_score"].iloc[0]
                   for value in (1, "1", 1.0, "Yes")}
         assert len(set(scores.values())) == 1
 
     def test_numbers_given_as_text(self, bundle, customer):
         as_text = {**customer, "tenure": "5", "MonthlyCharges": " 85.5 "}
-        assert predict(as_text, bundle)["churn_probability"].iloc[0] == \
-            predict(customer, bundle)["churn_probability"].iloc[0]
+        assert predict(as_text, bundle)["churn_score"].iloc[0] == \
+            predict(customer, bundle)["churn_score"].iloc[0]
 
 
 class TestMissingAndInvalidInput:
@@ -431,7 +453,7 @@ class TestMissingAndInvalidInput:
     def test_missing_values_are_imputed_and_reported(self, bundle, customer, blank):
         record = {**customer, "MonthlyCharges": blank, "Contract": blank}
         result = predict(record, bundle).iloc[0]
-        assert 0.0 <= result["churn_probability"] <= 1.0
+        assert 0.0 <= result["churn_score"] <= 1.0
         assert result["imputed_features"] == "MonthlyCharges, Contract"
 
     def test_blank_total_charges_for_a_new_customer_is_zero_not_imputed(self, bundle, customer):
@@ -471,6 +493,46 @@ class TestMissingAndInvalidInput:
         assert len(error.value.problems) == 3
         assert all(p.startswith(("row 0", "row 2")) for p in error.value.problems)
 
+    def test_up_to_the_missing_limit_is_imputed(self, bundle, customer, config):
+        limit = config.inference.max_missing_features
+        blanks = ["MonthlyCharges", "Contract", "PaymentMethod", "TechSupport"][:limit]
+        result = predict({**customer, **dict.fromkeys(blanks)}, bundle).iloc[0]
+        assert result["imputed_features"].split(", ") == [c for c in bundle["feature_columns"] if c in blanks]
+
+    def test_more_missing_features_than_the_limit_is_an_error(self, bundle, customer, config):
+        limit = config.inference.max_missing_features
+        blanks = ["MonthlyCharges", "Contract", "PaymentMethod", "TechSupport", "gender"][: limit + 1]
+        with pytest.raises(InvalidInputError, match=f"{limit + 1} of 19 features are missing") as error:
+            predict([customer, {**customer, **dict.fromkeys(blanks)}], bundle)
+        assert error.value.problems[0].startswith("row 1")
+
+    def test_nearly_empty_record_is_an_error(self, bundle, customer):
+        """Audit finding M1: only tenure given used to return a confident 'Yes'."""
+        only_tenure = {**dict.fromkeys(customer), "tenure": 5}
+        with pytest.raises(InvalidInputError, match="18 of 19 features are missing"):
+            predict(only_tenure, bundle)
+
+    @pytest.mark.parametrize(
+        ("change", "column"),
+        [({"tenure": 10_000}, "tenure"), ({"MonthlyCharges": 1e6}, "MonthlyCharges"),
+         ({"TotalCharges": "1e9"}, "TotalCharges")],
+    )
+    def test_value_beyond_the_hard_limits_is_an_error(self, bundle, customer, change, column):
+        """Audit finding M2: impossible values used to be scored silently."""
+        with pytest.raises(InvalidInputError, match=f"{column}=.* is outside the accepted range"):
+            predict({**customer, **change}, bundle)
+
+    def test_value_outside_the_training_range_is_scored_and_reported(self, bundle, customer, caplog):
+        low, high = bundle["numerical_ranges"]["tenure"]
+        with caplog.at_level("WARNING", logger="src.models.predict"):
+            result = predict({**customer, "tenure": high + 20, "TotalCharges": ""}, bundle).iloc[0]
+        assert 0.0 <= result["churn_score"] <= 1.0
+        assert result["out_of_range_features"] == f"tenure={high + 20:g} (training {low:g}-{high:g})"
+        assert "outside the training range" in caplog.text
+
+    def test_values_inside_the_training_range_are_not_flagged(self, bundle, customer):
+        assert predict(customer, bundle)["out_of_range_features"].iloc[0] == ""
+
     def test_row_with_every_feature_missing_is_an_error(self, bundle, customer):
         empty = {k: None for k in customer}
         with pytest.raises(InvalidInputError, match="every feature is missing"):
@@ -493,7 +555,7 @@ class TestUnseenCategories:
         record = {**customer, "PaymentMethod": "Crypto wallet", "Contract": "Weekly"}
         with caplog.at_level("WARNING", logger="src.models.predict"):
             result = predict(record, bundle).iloc[0]
-        assert 0.0 <= result["churn_probability"] <= 1.0
+        assert 0.0 <= result["churn_score"] <= 1.0
         assert result["unseen_categories"] == "Contract=Weekly, PaymentMethod=Crypto wallet"
         assert "not seen in training" in caplog.text
 
@@ -519,13 +581,17 @@ class TestPackageSelectedModel:
         (local.reports_dir / "metrics").mkdir(parents=True)
         for name, engineer in (("random_forest", False), ("logistic_regression", True)):
             joblib.dump(_fit(config, name, engineer, X, y), local.models_dir / f"{name}.joblib")
+        sha = {name: predict_module.file_sha256(local.models_dir / f"{name}.joblib")
+               for name in ("random_forest", "logistic_regression")}
         record = {
             "threshold_policy": "max_f1",
             "decision": {"recommended": "random_forest", "reason": "test"},
             "models": {
-                "random_forest": {"thresholds": {"selected": 0.42, "default_0.5": 0.5, "recall_target": 0.3},
+                "random_forest": {"pipeline_sha256": sha["random_forest"],
+                                  "thresholds": {"selected": 0.42, "default_0.5": 0.5, "recall_target": 0.3},
                                   "test_metrics": {"selected": {"roc_auc": 0.8}}},
-                "logistic_regression": {"thresholds": {"selected": 0.55, "default_0.5": 0.5, "recall_target": 0.4}},
+                "logistic_regression": {"pipeline_sha256": sha["logistic_regression"],
+                                        "thresholds": {"selected": 0.55, "default_0.5": 0.5, "recall_target": 0.4}},
             },
         }
         (local.reports_dir / "metrics" / "evaluation_run.json").write_text(json.dumps(record), encoding="utf-8")
@@ -567,6 +633,23 @@ class TestPackageSelectedModel:
         assert "preprocess -> model" in out
         assert (project.models_dir / "churn_model.json").is_file()
 
+    def test_refuses_a_pipeline_retrained_after_the_evaluation(self, project, training_data, config):
+        """Audit finding M3: the evaluated threshold must never be attached to a different model."""
+        X, y, ids = training_data
+        retrained = _fit(config, "random_forest", True, X, y)   # a different pipeline under the same name
+        joblib.dump(retrained, project.models_dir / "random_forest.joblib")
+        with pytest.raises(ProvenanceError, match="not the pipeline that was evaluated"):
+            package_selected_model(project, X, ids)
+        assert not (project.models_dir / "churn_model.joblib").exists()
+
+    def test_refuses_a_record_that_does_not_pin_the_pipeline(self, project, training_data):
+        path = project.reports_dir / "metrics" / "evaluation_run.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        del record["models"]["random_forest"]["pipeline_sha256"]
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with pytest.raises(ProvenanceError, match="no pipeline_sha256"):
+            package_selected_model(project, *training_data[::2])
+
     def test_needs_the_evaluation_record(self, project, training_data):
         (project.reports_dir / "metrics" / "evaluation_run.json").unlink()
         with pytest.raises(FileNotFoundError, match="evaluate_models.py"):
@@ -591,6 +674,15 @@ class TestCommandLine:
         assert predict_main(["--input", str(source), "--model", str(saved)]) == 2
         assert "is not a number" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("threshold", ["1.5", "0", "-0.2"])
+    def test_out_of_range_threshold_is_a_usage_error(self, saved, customer, tmp_path, capsys, threshold):
+        source = tmp_path / "new.csv"
+        pd.DataFrame([customer]).to_csv(source, index=False)
+        with pytest.raises(SystemExit) as exit_info:
+            predict_main(["--input", str(source), "--model", str(saved), "--threshold", threshold])
+        assert exit_info.value.code == 2
+        assert "--threshold must be strictly between 0 and 1" in capsys.readouterr().err
+
 
 # --------------------------------------------------------------------------- the real artifact
 
@@ -611,6 +703,8 @@ class TestRealArtifact:
         assert real_bundle["threshold"] == record["models"][name]["thresholds"]["selected"]
         source = config.models_dir / f"{name}.joblib"
         assert real_bundle["evaluation"]["source_pipeline_sha256"] == predict_module.file_sha256(source)
+        # The pipeline that was packaged is the one the evaluation scored (audit finding M3).
+        assert record["models"][name]["pipeline_sha256"] == predict_module.file_sha256(source)
 
     def test_matches_the_training_pipeline_on_training_rows(self, real_bundle, config):
         from src.data.prepare_data import load_split
@@ -620,5 +714,5 @@ class TestRealArtifact:
             pytest.skip("training split not prepared")
         source = joblib.load(config.models_dir / f"{real_bundle['model_name']}.joblib")
         result = predict(X.assign(customerID=ids), real_bundle)
-        np.testing.assert_allclose(result["churn_probability"], source.predict_proba(X)[:, 1], rtol=0, atol=1e-12)
+        np.testing.assert_allclose(result["churn_score"], source.predict_proba(X)[:, 1], rtol=0, atol=1e-12)
         assert (result["imputed_features"] == "").all() and (result["unseen_categories"] == "").all()

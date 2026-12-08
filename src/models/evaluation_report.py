@@ -272,6 +272,29 @@ def render_evaluation_report(run: EvaluationRun, paths: Mapping[str, Path]) -> s
         charges = run.monthly_charges_test.to_numpy()
         return float(charges[(y == 1) & ~pred].sum()), float(charges[(y == 1) & pred].sum())
 
+    if not run.baselines.empty:
+        from src.models.evaluate import BASELINE_DESCRIPTIONS
+
+        table = run.baselines.pivot_table(index=["kind", "model"], columns="split",
+                                          values=["roc_auc", "average_precision"], sort=False)
+        rows = []
+        for kind, model in table.index:
+            label = f"{_name(model)} ({'baseline' if kind == 'baseline' else 'evaluated'})"
+            rows.append([label] + [f"{table.loc[(kind, model), (metric, split)]:.3f}"
+                                   for metric in ("roc_auc", "average_precision")
+                                   for split in ("train_out_of_fold", "test")])
+        lines += [
+            "### 3.7 Baselines (`reports/metrics/baseline_comparison.csv`)",
+            "",
+            "What the models add over trivial references. The baselines are fitted on the training split and "
+            "never take part in the decision. Threshold-free metrics only.",
+            "",
+            *[f"- `{name}`: {BASELINE_DESCRIPTIONS[name]}." for name in evaluation.baselines],
+            "",
+            *_table(["Model", "ROC-AUC (train OOF)", "ROC-AUC (test)", "PR-AUC (train OOF)", "PR-AUC (test)"], rows),
+            "",
+        ]
+
     lines += [
         "## 4. Business interpretation",
         "",
@@ -350,9 +373,9 @@ def render_evaluation_report(run: EvaluationRun, paths: Mapping[str, Path]) -> s
         f"- **Why:** {decision.reason}.",
         f"- **How strong the evidence is:** {primary_metric_consistency(run) or 'one model only.'}",
         "- **Not claimed:** that either model is better on metrics whose paired interval contains zero (section 3.3); "
-        "that these numbers will hold on future customers (the data is a single snapshot); that the probabilities "
-        "are calibrated (balanced class weights shift them up, so they rank customers but are not churn "
-        "likelihoods).",
+        "that these numbers will hold on future customers (the data is a single snapshot); that the scores "
+        "are calibrated probabilities (balanced class weights shift them up, so they rank customers but are "
+        "not churn likelihoods; the deployed output is therefore called `churn_score`).",
         "- **If the business sets a different goal** (e.g. \"catch 80% of churners\"), use the recall-target row "
         "of section 3.2, whose threshold was also fixed on training data.",
         "",

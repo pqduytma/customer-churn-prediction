@@ -11,8 +11,10 @@ The deployable artifact (``models/churn_model.joblib``, written by
   *training* predictions, with where it came from;
 * the training **feature schema**: column names and order, numerical vs
   categorical, the categories seen in training, and the identifier/target names;
-* a few **reference rows** and the probabilities the pipeline gave them when
-  it was saved, re-scored on every load;
+* the **input policy**: the most missing features a row may have, hard sanity
+  limits per numerical feature, and the numerical ranges seen in training;
+* a few **reference rows** and the scores the pipeline gave them when it was
+  saved, re-scored on every load;
 * the training data fingerprint and the package versions.
 
 Next to it, ``churn_model.json`` holds the same metadata as text and the
@@ -38,18 +40,26 @@ the training order:
 * blank / ``None`` / NaN **values** are allowed. A blank ``TotalCharges`` with
   ``tenure == 0`` becomes 0.0, as in cleaning; every other missing value is
   filled by the pipeline's imputers (learned on training rows) and listed in
-  ``imputed_features``. A row with every feature missing is rejected;
+  ``imputed_features``. A row with more than ``max_missing_features`` missing
+  features is rejected: the imputers were fitted for occasional gaps, and a
+  nearly empty record would otherwise get a confident score from medians and modes;
 * **invalid** values (text in a numeric column, negative or infinite numbers,
-  non-text categories) are errors. All of them are collected and raised
-  together as :class:`InvalidInputError`;
+  numbers outside the hard ``numerical_limits``, non-text categories) are
+  errors. All of them are collected and raised together as
+  :class:`InvalidInputError`;
+* numbers that are possible but **outside the training range** are scored and
+  listed in ``out_of_range_features`` and logged: the model never saw such
+  values, so the score is an extrapolation;
 * **unseen** categories (e.g. a new payment method) are allowed: the one-hot
   encoder maps them to an all-zero block. They are listed in
   ``unseen_categories`` and logged, because such predictions are less reliable.
 
-The probability is the model's score for "churn". The models were trained with
-balanced class weights, so it is **not calibrated**: rank customers by it or
-compare it with the threshold, but do not read 0.6 as "60% of such customers
-churn".
+``churn_score`` is the model's score for "churn" (``predict_proba`` of class 1).
+The models were trained with balanced class weights, so it is **not a
+calibrated probability**: on the held-out test set the mean score is about 0.40
+while 26.5% of customers churned. Rank customers by it or compare it with the
+threshold, but do not read 0.6 as "60% of such customers churn". That is why the
+output column is called a score, not a probability.
 
 Command line::
 
@@ -83,18 +93,20 @@ from src.data.load_data import file_sha256
 logger = logging.getLogger(__name__)
 
 BUNDLE_FORMAT = "customer-churn-model"
-BUNDLE_FORMAT_VERSION = 1
+BUNDLE_FORMAT_VERSION = 2  # 2: input policy and training ranges (Milestone 8); 1 is no longer loaded
 METADATA_SUFFIX = ".json"
 
 REQUIRED_BUNDLE_KEYS = (
     "format", "format_version", "model_name", "pipeline", "threshold", "threshold_source",
     "identifier_column", "target_column", "positive_label", "negative_label",
     "feature_columns", "numerical_features", "categorical_features", "value_aliases",
-    "known_categories", "reference_input", "reference_proba", "training_data", "environment",
+    "known_categories", "numerical_ranges", "input_policy",
+    "reference_input", "reference_proba", "training_data", "environment",
 )
 
 PREDICTION_COLUMNS = (
-    "churn_probability", "churn_prediction", "churn_label", "threshold", "imputed_features", "unseen_categories",
+    "churn_score", "churn_prediction", "churn_label", "threshold",
+    "imputed_features", "unseen_categories", "out_of_range_features",
 )
 
 MAX_PROBLEMS_SHOWN = 20
@@ -200,6 +212,28 @@ def _version_problems(environment: Mapping[str, Any], allow_mismatch: bool) -> l
     return []
 
 
+def _policy_problems(bundle: Mapping[str, Any], numerical: Sequence[str], n_features: int) -> list[str]:
+    """The input policy and the training ranges must cover every numerical feature and be well formed."""
+    problems = []
+    ranges = bundle["numerical_ranges"]
+    if not isinstance(ranges, Mapping) or set(ranges) != set(numerical) or any(
+        len(r) != 2 or not float(r[0]) <= float(r[1]) for r in ranges.values()
+    ):
+        problems.append("numerical_ranges must give [min, max] for every numerical feature")
+    policy = bundle["input_policy"]
+    if not isinstance(policy, Mapping):
+        return problems + ["input_policy must be a mapping"]
+    max_missing = policy.get("max_missing_features")
+    if isinstance(max_missing, bool) or not isinstance(max_missing, int) or not 0 <= max_missing < n_features:
+        problems.append(f"input_policy.max_missing_features must be an integer from 0 to {n_features - 1}")
+    limits = policy.get("numerical_limits")
+    if not isinstance(limits, Mapping) or set(limits) != set(numerical) or any(
+        len(b) != 2 or not 0.0 <= float(b[0]) < float(b[1]) for b in limits.values()
+    ):
+        problems.append("input_policy.numerical_limits must give [min, max] for every numerical feature")
+    return problems
+
+
 def validate_model(
     bundle: Any,
     schema: SchemaConfig | None = None,
@@ -255,6 +289,7 @@ def validate_model(
         problems.append("numerical_features and categorical_features must partition feature_columns")
     if set(bundle["known_categories"]) != set(categorical):
         problems.append("known_categories must list every categorical feature")
+    problems += _policy_problems(bundle, numerical, len(columns))
     if schema is not None:
         if columns != list(schema.feature_columns):
             problems.append(f"feature_columns {columns} differ from the configured schema {list(schema.feature_columns)}")
@@ -290,6 +325,7 @@ class PreparedInput:
     ids: pd.Series | None                     # identifier column, if the input had one
     imputed: list[list[str]] = field(default_factory=list)          # per row: columns left to the imputers
     unseen: list[dict[str, str]] = field(default_factory=list)      # per row: column -> unseen category
+    out_of_range: list[dict[str, float]] = field(default_factory=list)  # per row: column -> value outside training range
     dropped_columns: list[str] = field(default_factory=list)        # input columns the model does not use
 
 
@@ -354,6 +390,8 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
     feature_columns = list(bundle["feature_columns"])
     numerical = list(bundle["numerical_features"])
     identifier = bundle["identifier_column"]
+    policy = bundle["input_policy"]
+    limits = {c: (float(lo), float(hi)) for c, (lo, hi) in policy["numerical_limits"].items()}
 
     problems: list[str] = []
     if frame.columns.duplicated().any():
@@ -387,6 +425,9 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
                     problems.append(f"row {label!r}: {column}={value!r} is not finite")
                 elif number < 0:
                     problems.append(f"row {label!r}: {column}={value!r} is negative")
+                elif not limits[column][0] <= number <= limits[column][1]:
+                    low, high = limits[column]
+                    problems.append(f"row {label!r}: {column}={value!r} is outside the accepted range [{low:g}, {high:g}]")
                 values.append(number if number is not None and math.isfinite(number) else np.nan)
             features[column] = pd.Series(values, index=frame.index, dtype="float64")
         else:
@@ -409,8 +450,17 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
         features.loc[features["TotalCharges"].isna() & (features["tenure"] == 0), "TotalCharges"] = 0.0
 
     missing = features.isna()
-    for label in features.index[missing.all(axis=1)]:
-        problems.append(f"row {label!r}: every feature is missing")
+    max_missing = int(policy["max_missing_features"])
+    for label, mask in zip(features.index, missing.to_numpy(), strict=True):
+        count = int(mask.sum())
+        if count == len(feature_columns):
+            problems.append(f"row {label!r}: every feature is missing")
+        elif count > max_missing:
+            absent_values = ", ".join(features.columns[mask])
+            problems.append(
+                f"row {label!r}: {count} of {len(feature_columns)} features are missing ({absent_values}); "
+                f"at most {max_missing} can be imputed"
+            )
     if problems:
         raise InvalidInputError(problems)
 
@@ -419,11 +469,20 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
         {c: row[c] for c in known if isinstance(row[c], str) and row[c] not in known[c]}
         for _, row in features.iterrows()
     ]
+    ranges = {c: (float(lo), float(hi)) for c, (lo, hi) in bundle["numerical_ranges"].items()}
+    out_of_range = [
+        {c: float(row[c]) for c in numerical if pd.notna(row[c]) and not ranges[c][0] <= row[c] <= ranges[c][1]}
+        for _, row in features.iterrows()
+    ]
     imputed = [list(features.columns[mask]) for mask in missing.to_numpy()]
     for label, found in zip(features.index, unseen, strict=True):
         if found:
             logger.warning("row %r has categories not seen in training: %s", label, found)
-    return PreparedInput(features=features, ids=ids, imputed=imputed, unseen=unseen, dropped_columns=dropped)
+    for label, found in zip(features.index, out_of_range, strict=True):
+        if found:
+            logger.warning("row %r has values outside the training range: %s", label, found)
+    return PreparedInput(features=features, ids=ids, imputed=imputed, unseen=unseen,
+                         out_of_range=out_of_range, dropped_columns=dropped)
 
 
 # --------------------------------------------------------------------------- prediction
@@ -444,9 +503,10 @@ def predict(
     """Score new customers.
 
     Returns one row per input record, in input order, with the identifier (if
-    given) and ``churn_probability``, ``churn_prediction`` (1 = churn),
-    ``churn_label`` (``Yes``/``No``), the ``threshold`` used, and the
-    ``imputed_features`` / ``unseen_categories`` found in that row.
+    given) and ``churn_score`` (uncalibrated, see the module docstring),
+    ``churn_prediction`` (1 = churn), ``churn_label`` (``Yes``/``No``), the
+    ``threshold`` used, and the ``imputed_features`` / ``unseen_categories`` /
+    ``out_of_range_features`` found in that row.
 
     ``model`` is a bundle from :func:`load_model` (loaded from the configured
     path when omitted). ``threshold`` overrides the stored one, e.g. to trade
@@ -464,13 +524,18 @@ def predict(
     out = pd.DataFrame(index=prepared.features.index)
     if prepared.ids is not None:
         out[bundle["identifier_column"]] = prepared.ids
-    out["churn_probability"] = proba
+    out["churn_score"] = proba
     out["churn_prediction"] = prediction
     out["churn_label"] = np.where(prediction == 1, bundle["positive_label"], bundle["negative_label"])
     out["threshold"] = cutoff
     out["imputed_features"] = [", ".join(columns) for columns in prepared.imputed]
     out["unseen_categories"] = [
         ", ".join(f"{c}={v}" for c, v in found.items()) for found in prepared.unseen
+    ]
+    ranges = bundle["numerical_ranges"]
+    out["out_of_range_features"] = [
+        ", ".join(f"{c}={v:g} (training {float(ranges[c][0]):g}-{float(ranges[c][1]):g})" for c, v in found.items())
+        for found in prepared.out_of_range
     ]
     return out
 
@@ -496,12 +561,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--model", type=Path, help="model artifact (default: models/<inference.artifact>)")
     parser.add_argument("--threshold", type=float, help="override the stored decision threshold")
     args = parser.parse_args(argv)
+    if args.threshold is not None and not 0.0 < args.threshold < 1.0:
+        parser.error(f"--threshold must be strictly between 0 and 1, got {args.threshold}")
 
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     try:
         bundle = load_model(args.model)
         predictions = predict(read_records_csv(args.input), bundle, threshold=args.threshold)
-    except (InvalidInputError, ModelLoadError, FileNotFoundError) as error:
+    except (InvalidInputError, ModelLoadError, FileNotFoundError, pd.errors.ParserError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     if args.output:

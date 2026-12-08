@@ -1,0 +1,72 @@
+# Continuous integration. Two jobs:
+#   tests          every push / pull request: download the public dataset (SHA-256
+#                  pinned), freeze the split, run the whole suite. The real-data
+#                  tests run here instead of skipping; the real-artifact tests skip
+#                  because no model is trained in this job.
+#   full-pipeline  manual or weekly: train -> evaluate -> package -> whole suite,
+#                  so the packaged-artifact tests run too, and show how the
+#                  regenerated reports differ from the committed ones.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * 1"   # Mondays 05:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+      - name: Install exact dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-lock.txt
+          pip install -e . --no-deps
+      - name: Download and verify the dataset
+        run: python scripts/download_data.py
+      - name: Freeze the split and run the leakage audit
+        run: python scripts/prepare_data.py
+      - name: Tests with coverage
+        run: pytest --cov=src --cov-report=term-missing --cov-fail-under=90
+
+  full-pipeline:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+      - name: Install exact dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-lock.txt
+          pip install -e . --no-deps
+      - name: Data
+        run: |
+          python scripts/download_data.py
+          python scripts/prepare_data.py
+      - name: Train, evaluate, package
+        run: |
+          python scripts/train_models.py
+          python scripts/evaluate_models.py
+          python scripts/package_model.py
+      - name: Whole suite, including the packaged-artifact tests
+        run: pytest --cov=src --cov-report=term-missing
+      - name: Regenerated outputs vs the committed ones (fit times always differ)
+        run: git diff --stat -- reports/

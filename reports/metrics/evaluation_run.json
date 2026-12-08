@@ -32,6 +32,7 @@
   },
   "models": {
     "logistic_regression": {
+      "pipeline_sha256": "66b89cfad6ac4d5e8f38af683f2fbfb049ed9b1a5569115fce45bfbd15733433",
       "thresholds": {
         "default_0.5": 0.5,
         "selected": 0.52,
@@ -127,6 +128,7 @@
       }
     },
     "random_forest": {
+      "pipeline_sha256": "a42f27faa1b377c8948a528785fbf9e61a4ed04f847f20cd78c4a4cf8fa8f24f",
       "thresholds": {
         "default_0.5": 0.5,
         "selected": 0.5,
@@ -221,6 +223,70 @@
         }
       }
     }
+  },
+  "baselines": {
+    "description": {
+      "majority_class": "predicts the training churn rate for every customer (no skill)",
+      "contract_only": "logistic regression on the one-hot Contract column alone (churn rate per contract type)"
+    },
+    "scores": [
+      {
+        "model": "majority_class",
+        "kind": "baseline",
+        "split": "train_out_of_fold",
+        "roc_auc": 0.4999033582991061,
+        "average_precision": 0.2653155404866952
+      },
+      {
+        "model": "contract_only",
+        "kind": "baseline",
+        "split": "train_out_of_fold",
+        "roc_auc": 0.7370503756986524,
+        "average_precision": 0.417039517745847
+      },
+      {
+        "model": "logistic_regression",
+        "kind": "evaluated",
+        "split": "train_out_of_fold",
+        "roc_auc": 0.8452224981233247,
+        "average_precision": 0.6580190437593169
+      },
+      {
+        "model": "random_forest",
+        "kind": "evaluated",
+        "split": "train_out_of_fold",
+        "roc_auc": 0.8463426853302585,
+        "average_precision": 0.656911347750791
+      },
+      {
+        "model": "majority_class",
+        "kind": "baseline",
+        "split": "test",
+        "roc_auc": 0.5,
+        "average_precision": 0.2654364797728886
+      },
+      {
+        "model": "contract_only",
+        "kind": "baseline",
+        "split": "test",
+        "roc_auc": 0.7374835309617919,
+        "average_precision": 0.41353511856369973
+      },
+      {
+        "model": "logistic_regression",
+        "kind": "evaluated",
+        "split": "test",
+        "roc_auc": 0.839577359270454,
+        "average_precision": 0.6266157545877937
+      },
+      {
+        "model": "random_forest",
+        "kind": "evaluated",
+        "split": "test",
+        "roc_auc": 0.8432728822754398,
+        "average_precision": 0.6502477051485032
+      }
+    ]
   },
   "decision": {
     "rule": {

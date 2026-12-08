@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after Milestone 7 was approved and committed (`8688ae5`, then `c871a92`). Milestone 8 has not started.*
+*Last updated: 2026-12-08, after the Milestone 8 audit and the fixes of its Medium findings (not committed yet).*
 
 ---
 
@@ -36,7 +36,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 5. Model evaluation and comparison | approved | `e823f0f` | `docs/milestone_5_report.md`, `reports/model_evaluation_report.md` |
 | 6. Model persistence and inference | approved | `42f82cc` | `docs/milestone_6_report.md` |
 | 7. Automated testing and documentation | approved | `8688ae5` | `docs/milestone_7_report.md`, `README.md` |
-| 8. Final project audit | **next**, not started | – | – |
+| 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed, awaiting approval | – (uncommitted) | `docs/milestone_8_audit_report.md` |
 
 Docs-only commits:
 - `7965ba1` added this file;
@@ -46,7 +46,7 @@ Docs-only commits:
 
 The working tree was clean after `c871a92`; this review's edits come after it.
 
-Test suite after Milestone 7: **357 passed, 0 failed, 0 skipped**, 96% line coverage of `src/`.
+Test suite after the Milestone 8 fixes: **403 passed, 0 failed, 0 skipped** in 234 s, 96% line coverage of `src/`. After Milestone 7: 357 passed, 96%.
 Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `3d3f0b3`.
 
 ### Progress so far, in one paragraph per milestone
@@ -78,9 +78,8 @@ Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `3d3f0b3`.
 
 ## 3. Location and environment
 
-- Repository: `customer-churn-prediction`, its own git repo.
-  It is deliberately **separate** from another repository on the same machine, which is
-  an unrelated cat/dog MLOps repo.
+- Repository: `customer-churn-prediction`, its own git repo. It is deliberately
+  **separate** from an unrelated cat/dog MLOps repository on the same machine.
 - Python **3.12.10** in `.venv` (the system default, 3.14, is not used).
 - The importable package is named **`src`**: `from src.data.load_data import ...`.
   It is installed in editable mode (`pip install -e .`). pytest also has
@@ -189,7 +188,7 @@ scripts/                       download_data, investigate_data, clean_data, prep
                                evaluate_models, package_model, predict (thin wrappers around src/)
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
-tests/                         357 tests: one file per area + test_integration.py (end-to-end workflow);
+tests/                         403 tests: one file per area + test_integration.py (end-to-end workflow);
                                conftest builds a synthetic raw frame from the real schema
 reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
                                model_training_report.md, model_evaluation_report.md,
@@ -208,7 +207,7 @@ reports/metrics/               M4: search_<model>.csv, cv_fold_scores.csv, cv_su
                                oof_threshold_curves.csv, evaluation_run.json
 ```
 
-Tests per file: `test_model_persistence` 149, `test_integration` 14, `test_preprocessing` 37, `test_evaluation` 36, `test_training` 35, `test_data_validation` 25,
+Tests per file: `test_model_persistence` 189, `test_integration` 14, `test_preprocessing` 37, `test_evaluation` 42, `test_training` 35, `test_data_validation` 25,
 `test_clean_data` 16, `test_load_data` 13, `test_prepare_data` 11,
 `test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5.
 
@@ -369,7 +368,7 @@ is_churn_risk = proba >= threshold
 - `python scripts/train_models.py` rebuilds `models/*.joblib`; `python
   scripts/evaluate_models.py` re-runs the evaluation (deterministic: the metric
   files are byte-identical across runs).
-- Probabilities are **not calibrated** (balanced class weights); present them as
+- Scores are **not calibrated** (balanced class weights), which is why `predict()` returns `churn_score`, not a probability; present them as
   a ranking or risk band, or calibrate on training data first.
 
 ## 10. Milestone notes and open items
@@ -413,19 +412,24 @@ is_churn_risk = proba >= threshold
   - Fresh copy used for the reproduction: the session scratchpad, not part of the repo (safe to delete).
   - The README/context review after approval corrected the reproduction counts: 22 figures
     (4 regenerated) and 12 of 17 text outputs identical. The earlier "23"/"13" counted `.gitkeep`.
-- **Milestone 8 (next; not started, wait for the owner's instructions):** final project audit.
-  Open items to decide there:
-  1. This file names the local Windows path, which includes the username
-     (§3). It is not a secret, but it should go before publishing.
-  2. The dataset CSV has no licence of its own. The IBM repository is
-     Apache-2.0 and archived; the README attributes it and does not
-     redistribute the file.
-  3. There is no CI workflow and no exact dependency lock file.
-  4. Calibration, a non-pickle model format and a fairness review are
-     documented as future work.
-  5. The LF/CRLF warnings on commit could be silenced with `.gitattributes`.
+- **Milestone 8 (audit done; fixes awaiting approval; details in `docs/milestone_8_audit_report.md`):**
+  - Verdict: PASS WITH OBSERVATIONS, 0 Critical, 0 High, 7 Medium, 10 Low. Held-out metrics were
+    independently recomputed and match.
+  - Fixed (Medium): M1 a row with more than `inference.max_missing_features` (3) missing features is rejected;
+    M2 hard `inference.numerical_limits` reject impossible values, and values outside the training range
+    are scored but listed in `out_of_range_features`; M3 `evaluation_run.json` records each evaluated
+    pipeline's SHA-256 and packaging raises `ProvenanceError` on a mismatch; M4 `LICENSE` (MIT, code only)
+    and the local path removed from this file; M5 `.github/workflows/tests.yml` and `requirements-lock.txt`;
+    M6 baselines (`majority_class`, `contract_only`) in the evaluation, `baseline_comparison.csv`;
+    M7 the output column is `churn_score` (was `churn_probability`).
+  - Bundle format is now **version 2** (input policy + training ranges); v1 artifacts are refused.
+  - The evaluation was re-run for M3/M6 (models unchanged): all earlier metric files and figures are
+    byte-identical; `evaluation_run.json` and the evaluation report only gained the new entries.
+  - Not verified: the CI workflow has not run on GitHub (no remote), and the lock file was produced on
+    Windows (`pywinpty` is marked Windows-only).
+  - Open: the Low findings (audit §10); the old local path is still in earlier commits' history;
+    calibration, a non-pickle format and a fairness review remain future work.
 - **Housekeeping:**
-  - LF/CRLF warnings on commit are cosmetic; a `.gitattributes` would silence them.
-  - Package versions are ranges; an exact lock file is optional.
+  - `.gitattributes` (`* text=auto`) added for the LF/CRLF warnings.
   - `src` is an unusual name for an installed package. It follows the owner's
     required file layout.

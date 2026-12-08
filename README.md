@@ -9,8 +9,9 @@ IBM Telco Customer Churn dataset. The project covers the full workflow:
 - a verified model artifact;
 - a prediction API and command line for new customers.
 
-> **Status:** Milestones 1–7 approved (latest commit `c871a92`). Milestone 8, the
-> final audit, is next.
+> **Status:** Milestones 1–7 approved. Milestone 8, the final audit, is done:
+> [`docs/milestone_8_audit_report.md`](docs/milestone_8_audit_report.md)
+> (PASS WITH OBSERVATIONS; its Medium findings are fixed, §13 of that report).
 >
 > **Resuming work?** Read [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md) first.
 
@@ -44,6 +45,7 @@ IBM Telco Customer Churn dataset. The project covers the full workflow:
 | 5. Evaluation and comparison | one test-set evaluation, thresholds from training data, recommendation | [milestone 5](docs/milestone_5_report.md), [evaluation report](reports/model_evaluation_report.md) |
 | 6. Persistence and inference | one verified artifact (full pipeline + threshold + schema), `predict()` | [milestone 6](docs/milestone_6_report.md) |
 | 7. Testing and documentation | requirement-mapped tests, end-to-end integration test, this README | [milestone 7](docs/milestone_7_report.md) |
+| 8. Final audit and fixes | independent audit; input policy, provenance check, baselines, `churn_score`, CI, lock file, licence | [milestone 8](docs/milestone_8_audit_report.md) |
 
 Principles the code follows everywhere:
 - Nothing is fitted on test data.
@@ -110,10 +112,11 @@ Full profile: [`reports/data_investigation.md`](reports/data_investigation.md).
 | Configuration | PyYAML (`configs/config.yaml` → validated frozen dataclasses in `src/config.py`) |
 | Visualisation | matplotlib, seaborn |
 | Exploration | Jupyter Notebook (executed notebooks, outputs saved) |
-| Testing | pytest 8, pytest-cov |
+| Testing | pytest 8, pytest-cov; GitHub Actions ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) |
 
-Version ranges are in [`requirements.txt`](requirements.txt). The model artifact
-records the exact versions it was built with.
+Version ranges are in [`requirements.txt`](requirements.txt); the exact versions
+behind every committed result are in [`requirements-lock.txt`](requirements-lock.txt).
+The model artifact also records the versions it was built with.
 
 ## 5. Architecture
 
@@ -130,13 +133,14 @@ records the exact versions it was built with.
                               CV selection per model ─► paired CV comparison ─► fit on training split
                                                               │ models/<model>.joblib
         src/models/evaluate.py: thresholds from out-of-fold TRAINING predictions
-                                ─► one pass over the test split ─► metrics, bootstrap CIs, decision
-                                                              │ reports/metrics/evaluation_run.json
-        src/models/train.py --package: recommended pipeline + threshold + schema (no refit)
+                                ─► one pass over the test split ─► metrics, bootstrap CIs, baselines, decision
+                                                              │ reports/metrics/evaluation_run.json (+ SHA-256 of each evaluated pipeline)
+        src/models/train.py --package: recommended pipeline + threshold + schema + input policy (no refit;
+                                refuses a pipeline whose SHA-256 differs from the evaluated one)
                                 ─► models/churn_model.joblib + churn_model.json (SHA-256)
                                                               │
         src/models/predict.py: load_model (verify hash ─► unpickle ─► validate)
-                               prepare_input (cleaning rules, schema, checks) ─► predict
+                               prepare_input (cleaning rules, schema, input policy, range flags) ─► predict
 ```
 
 Each script is a thin wrapper around a function in `src/`, so the same code is
@@ -169,7 +173,10 @@ tests/                     pytest suite, one file per module + test_integration.
 data/raw/, data/processed/ downloaded and derived data (git-ignored; split_manifest.json committed)
 models/                    fitted pipelines and the packaged artifact (git-ignored)
 reports/                   generated reports, figures and metric tables (committed)
-docs/                      milestone reports 1-7 and PROJECT_CONTEXT.md
+docs/                      milestone reports 1-7, the Milestone 8 audit and PROJECT_CONTEXT.md
+.github/workflows/         CI: tests on every push; full train -> package pipeline weekly/manual
+requirements.txt           version ranges;  requirements-lock.txt: exact versions used
+LICENSE                    MIT, for the code and docs (not the dataset)
 ```
 
 ## 7. Environment setup
@@ -196,6 +203,10 @@ pip install -r requirements.txt
 ```powershell
 pip install -e .
 ```
+
+For the exact versions behind the committed results (what CI installs), use
+`pip install -r requirements-lock.txt` and then `pip install -e . --no-deps`
+instead of the two commands above.
 
 If activation fails with "running scripts is disabled on this system", allow
 local scripts for your user once:
@@ -272,12 +283,17 @@ Same as `python -m src.models.evaluate`; needs the trained models.
 4. A model is recommended by a rule declared in the config **before** the test
    run: higher PR-AUC with a paired interval excluding zero, otherwise the
    simpler Logistic Regression.
+5. Two baselines are scored the same way, for reference only: the majority
+   class (the training churn rate for everyone) and a Contract-only logistic
+   regression. They never take part in the decision.
+6. The SHA-256 of every evaluated pipeline file is recorded, so packaging can
+   prove it ships the model that was evaluated.
 
 Outputs:
 - [`reports/model_evaluation_report.md`](reports/model_evaluation_report.md),
   which includes the business interpretation;
-- `reports/metrics/model_comparison.csv`, the bootstrap and threshold-curve
-  tables and `evaluation_run.json`;
+- `reports/metrics/model_comparison.csv`, `baseline_comparison.csv`, the
+  bootstrap and threshold-curve tables and `evaluation_run.json`;
 - four figures in `reports/figures/`.
 
 The run is deterministic: re-running gives byte-identical metric files.
@@ -289,16 +305,20 @@ python scripts/package_model.py
 ```
 
 Same as `python -m src.models.train --package`; needs the training and
-evaluation outputs. It **refits nothing**. It bundles the recommended
-pipeline, exactly as evaluated, into one file:
+evaluation outputs. It **refits nothing**, and it refuses (`ProvenanceError`) a
+`models/<model>.joblib` whose SHA-256 differs from the one the evaluation
+recorded, e.g. after re-training without re-evaluating. It bundles the
+recommended pipeline, exactly as evaluated, into one file:
 
 | File | Content |
 |---|---|
-| `models/churn_model.joblib` | the **complete** fitted `Pipeline` (imputers, scaler, one-hot encoder, any engineered features, classifier); the threshold (0.50) and where it came from; the training feature schema and known categories; 5 reference rows with their saved probabilities; the training-data fingerprint and package versions |
+| `models/churn_model.joblib` | the **complete** fitted `Pipeline` (imputers, scaler, one-hot encoder, any engineered features, classifier); the threshold (0.50) and where it came from; the training feature schema, known categories and numerical ranges; the input policy (`max_missing_features`, `numerical_limits`); 5 reference rows with their saved scores; the training-data fingerprint and package versions |
 | `models/churn_model.json` | the same metadata as text, the estimator parameters and the artifact's **SHA-256** |
 
 What is packaged is set in `inference:` in `configs/config.yaml`: `model:
-recommended` or a model name, and `threshold: selected | recall_target | default_0.5`.
+recommended` or a model name, `threshold: selected | recall_target | default_0.5`,
+and the input policy (`max_missing_features: 3`, `numerical_limits`). The
+bundle format is version 2; version-1 artifacts are refused, so re-package.
 
 `load_model()` works in three steps:
 1. It checks the SHA-256 **before unpickling** and refuses a mismatched file
@@ -327,12 +347,12 @@ Output of that command on the first 5 customers of the raw file, run in a
 fresh environment (§13):
 
 ```
-customerID,churn_probability,churn_prediction,churn_label,threshold,imputed_features,unseen_categories
-7590-VHVEG,0.710275,1,Yes,0.500000,,
-5575-GNVDE,0.106644,0,No,0.500000,,
-3668-QPYBK,0.635145,1,Yes,0.500000,,
-7795-CFOCW,0.087793,0,No,0.500000,,
-9237-HQITU,0.848512,1,Yes,0.500000,,
+customerID,churn_score,churn_prediction,churn_label,threshold,imputed_features,unseen_categories,out_of_range_features
+7590-VHVEG,0.710275,1,Yes,0.500000,,,
+5575-GNVDE,0.106644,0,No,0.500000,,,
+3668-QPYBK,0.635145,1,Yes,0.500000,,,
+7795-CFOCW,0.087793,0,No,0.500000,,,
+9237-HQITU,0.848512,1,Yes,0.500000,,,
 ```
 
 From Python:
@@ -349,9 +369,13 @@ predict_one({
     "PaperlessBilling": "Yes", "PaymentMethod": "Electronic check",
     "MonthlyCharges": 85.5, "TotalCharges": "427.5",
 }, model)
-# {'churn_probability': 0.8408763676233161, 'churn_prediction': 1, 'churn_label': 'Yes',
-#  'threshold': 0.5, 'imputed_features': '', 'unseen_categories': ''}
+# {'churn_score': 0.8408763676233161, 'churn_prediction': 1, 'churn_label': 'Yes',
+#  'threshold': 0.5, 'imputed_features': '', 'unseen_categories': '', 'out_of_range_features': ''}
 ```
+
+`churn_score` ranks customers by churn risk. It is **not a calibrated
+probability**: balanced class weights push it up (on the test set the mean
+score is 0.40 while 26.5% churned), so do not read 0.6 as "60% will churn".
 
 `predict()` takes a DataFrame or a list of dicts and returns one row per
 customer. Input is handled like this:
@@ -359,8 +383,10 @@ customer. Input is handled like this:
 | Input | Behaviour |
 |---|---|
 | a required column is absent | `InvalidInputError` listing every problem |
-| invalid value (text in a number, negative, infinite) | `InvalidInputError` listing every problem |
-| blank / `None` value | filled by the training-fitted imputers, listed in `imputed_features` |
+| invalid value (text in a number, negative, infinite, outside `numerical_limits`, e.g. `tenure` above 240) | `InvalidInputError` listing every problem |
+| blank / `None` value, up to 3 per row | filled by the training-fitted imputers, listed in `imputed_features` |
+| more than 3 missing features in a row | `InvalidInputError`: too little information to score |
+| possible number outside the training range (e.g. `tenure` 90; training 0–72) | scored, listed in `out_of_range_features` and logged |
 | blank `TotalCharges` with `tenure == 0` | 0.0, the same rule as cleaning |
 | unseen category | scored (all-zero one-hot block), listed in `unseen_categories` and logged |
 
@@ -385,6 +411,11 @@ with 95% bootstrap intervals in the
 PR-AUC is higher, and the paired bootstrap interval of LR − RF,
 [−0.041, −0.007], excludes zero.
 
+**Baselines** (`reports/metrics/baseline_comparison.csv`, test split): the
+majority class scores ROC-AUC 0.500 / PR-AUC 0.265 and a Contract-only logistic
+regression 0.737 / 0.414, so both models add about +0.10 ROC-AUC and
++0.21–0.24 PR-AUC over the single strongest feature.
+
 **Caveat:** the evidence is weak. Out of fold on the training data the order
 reverses (PR-AUC 0.658 vs 0.657), and no other metric shows a clear
 difference. The models are practically equivalent; Logistic Regression at
@@ -408,7 +439,7 @@ pytest --cov=src --cov-report=term-missing
 pytest -m integration
 ```
 
-**Latest result (2026-12-08):** **357 passed, 0 failed, 0 skipped** in 186 s, with **96% line coverage** of `src/`. `pytest -m integration`: 14 passed in 32 s.
+**Latest result (2026-12-08, after the Milestone 8 fixes):** **403 passed, 0 failed, 0 skipped** in 234 s, with **96% line coverage** of `src/` (14 of them are the integration tests; `pytest -m integration` took 32 s in Milestone 7).
 
 The suite has one file per module (data loading, validation, cleaning,
 preparation, leakage audit, preprocessing, EDA, training, evaluation,
@@ -483,8 +514,8 @@ Not committed:
   at the month they left. The data has no time dimension, so the model cannot
   be validated on a later period, and performance on another customer base is
   unknown.
-- **Uncalibrated probabilities.** Balanced class weights push scores up.
-  `churn_probability` ranks customers but is not a churn frequency.
+- **Uncalibrated scores.** Balanced class weights push scores up.
+  `churn_score` ranks customers but is not a churn frequency.
 - **Weak model preference.** RF and LR are practically equivalent (§12).
 - **Moderate precision.** About half of the flagged customers do not churn.
   That is acceptable only if a retention offer is cheap compared with a lost
@@ -509,5 +540,4 @@ Not committed:
 - Serve `predict()` behind a small API (e.g. FastAPI) with input-schema
   validation, and monitor input drift and unseen-category rates.
 - Use a non-pickle model format (skops or ONNX) and track experiments (MLflow).
-- Add continuous integration that runs `pytest` on every push, plus an exact
-  dependency lock file.
+- The remaining Low findings of the Milestone 8 audit (§10 of the audit report).

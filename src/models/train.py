@@ -499,6 +499,15 @@ def known_categories(X: pd.DataFrame, categorical: Sequence[str]) -> dict[str, l
     return {c: sorted(str(v) for v in X[c].dropna().unique()) for c in categorical}
 
 
+def numerical_ranges(X: pd.DataFrame, numerical: Sequence[str]) -> dict[str, list[float]]:
+    """[min, max] of each numerical feature in the training rows."""
+    return {c: [float(X[c].min()), float(X[c].max())] for c in numerical}
+
+
+class ProvenanceError(RuntimeError):
+    """The pipeline on disk is not the one the evaluation record describes."""
+
+
 def _environment() -> dict[str, str]:
     return {
         "python": platform.python_version(),
@@ -554,6 +563,11 @@ def build_model_bundle(
         # The 0/1 -> No/Yes recoding applied in cleaning, so raw 0/1 input is accepted.
         "value_aliases": {"SeniorCitizen": dict(SENIOR_CITIZEN_LABELS)},
         "known_categories": known_categories(X_train, schema.categorical_features),
+        "numerical_ranges": numerical_ranges(X_train, schema.numerical_features),
+        "input_policy": {
+            "max_missing_features": config.inference.max_missing_features,
+            "numerical_limits": {c: list(b) for c, b in config.inference.numerical_limits.items()},
+        },
         "training_data": {
             "split": "train",
             "rows": int(len(X_train)),
@@ -590,6 +604,8 @@ def model_metadata(bundle: Mapping[str, Any]) -> dict[str, Any]:
         "categorical_features": bundle["categorical_features"],
         "value_aliases": bundle["value_aliases"],
         "known_categories": bundle["known_categories"],
+        "numerical_ranges": bundle["numerical_ranges"],
+        "input_policy": bundle["input_policy"],
         "reference_rows": len(bundle["reference_proba"]),
         "reference_proba": bundle["reference_proba"],
         "training_data": bundle["training_data"],
@@ -648,6 +664,11 @@ def package_selected_model(
     Nothing is refitted and the test split is not read: the pipeline is the one
     saved by training and evaluated in Milestone 5, and the threshold is the one
     fixed there on out-of-fold training predictions.
+
+    The evaluation record pins the SHA-256 of every pipeline it evaluated. A
+    pipeline file that differs (e.g. training was re-run after the evaluation)
+    raises :class:`ProvenanceError`, so the threshold and the recommendation are
+    never attached to a model they were not measured on.
     """
     config = config or get_config()
     record, record_path = read_evaluation_record(config)
@@ -660,7 +681,20 @@ def package_selected_model(
     model_file = config.models_dir / f"{name}.joblib"
     if not model_file.is_file():
         raise FileNotFoundError(f"{model_file} not found. Run `python scripts/train_models.py` first.")
-    pipeline = joblib.load(model_file)  # written by this project's own training run
+    expected_sha256 = record["models"][name].get("pipeline_sha256")
+    actual_sha256 = file_sha256(model_file)
+    if not expected_sha256:
+        raise ProvenanceError(
+            f"{record_path.name} does not record which {name} pipeline was evaluated (no pipeline_sha256). "
+            "Re-run `python scripts/evaluate_models.py`, then package."
+        )
+    if actual_sha256 != expected_sha256:
+        raise ProvenanceError(
+            f"{model_file.name} (SHA-256 {actual_sha256[:12]}...) is not the pipeline that was evaluated "
+            f"({expected_sha256[:12]}...). It was retrained after the evaluation: re-run "
+            "`python scripts/evaluate_models.py` before packaging."
+        )
+    pipeline = joblib.load(model_file)  # written by this project's own training run; hash checked above
     if X_train is None:
         X_train, _, train_ids = load_split("train", config)
 
@@ -686,7 +720,7 @@ def package_selected_model(
             "decision_reason": record["decision"].get("reason"),
             "source_pipeline": model_file.relative_to(root).as_posix() if model_file.is_relative_to(root)
             else model_file.as_posix(),
-            "source_pipeline_sha256": file_sha256(model_file),
+            "source_pipeline_sha256": actual_sha256,
             "test_metrics": record["models"][name].get("test_metrics", {}).get(setting),
         },
     )

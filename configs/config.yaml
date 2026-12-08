@@ -175,6 +175,14 @@ evaluation:
     # train-vs-CV gap (Milestone 4).
     prefer_when_no_clear_difference: logistic_regression
 
+  # Reference models that show what the real models add. They are fitted on the
+  # training split, scored like the real models (out of fold on training, then on
+  # the test split) and reported, but they never take part in the decision.
+  #   majority_class: predicts the training churn rate for everyone (no skill).
+  #   contract_only:  logistic regression on the one-hot Contract column alone,
+  #                   i.e. the churn rate of the customer's contract type.
+  baselines: [majority_class, contract_only]
+
 inference:
   # Milestone 6: the deployable model (src/models/train.py packages it,
   # src/models/predict.py loads it). One joblib file holds the COMPLETE fitted
@@ -193,3 +201,16 @@ inference:
   # Training rows stored in the artifact and re-scored on every load; their
   # probabilities must match the ones recorded at save time.
   reference_rows: 5
+  # Input policy for new customers (src/models/predict.py), stored in the artifact.
+  # The imputers were fitted for occasional blanks, not for empty records: a row
+  # with more missing features than this is rejected instead of scored.
+  max_missing_features: 3
+  # Hard sanity limits: a value outside [min, max] is impossible for this business
+  # and is rejected. They are deliberately wide (training: tenure 0-72 months,
+  # MonthlyCharges 18.40-118.75, TotalCharges 0-8,684.80). A value that is possible
+  # but outside the TRAINING range is still scored, and listed in the
+  # out_of_range_features output column, because the model never saw such values.
+  numerical_limits:
+    tenure: [0, 240]               # months: 20 years
+    MonthlyCharges: [0, 1000]
+    TotalCharges: [0, 240000]      # 240 months x 1,000

@@ -316,7 +316,7 @@ class TestChurnFeatureEngineer:
         with pytest.raises(ValueError, match="missing input columns"):
             ChurnFeatureEngineer().fit(customers.drop(columns=["Contract"]))
         with pytest.raises(ValueError, match="unknown engineered features"):
-            ChurnFeatureEngineer(features=("churn_probability",)).fit(customers)
+            ChurnFeatureEngineer(features=("churn_score",)).fit(customers)
 
     def test_every_feature_is_documented_and_built_from_inputs_only(self, schema):
         assert {f.name for f in ENGINEERED_FEATURES} == set(ALL_ENGINEERED)

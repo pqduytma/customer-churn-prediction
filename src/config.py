@@ -108,6 +108,7 @@ class TrainingConfig:
 
 
 VALID_THRESHOLD_POLICIES = frozenset({"max_f1", "recall_target"})
+VALID_BASELINES = frozenset({"majority_class", "contract_only"})
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ class EvaluationConfig:
     bootstrap_confidence: float
     primary_metric: str
     prefer_when_no_clear_difference: str
+    baselines: tuple[str, ...] = ()   # reference models, reported but never recommended
 
 
 VALID_INFERENCE_THRESHOLDS = frozenset({"selected", "recall_target", "default_0.5"})
@@ -133,6 +135,8 @@ class InferenceConfig:
     model: str              # "recommended" or a name from evaluation.models
     threshold: str          # key of the stored thresholds in evaluation_run.json
     reference_rows: int
+    max_missing_features: int                          # a row with more missing features is rejected
+    numerical_limits: Mapping[str, tuple[float, float]]  # hard sanity limits per numerical feature
 
 
 @dataclass(frozen=True)
@@ -279,7 +283,13 @@ def _parse_evaluation(section: dict[str, Any], training: TrainingConfig) -> Eval
     if preferred not in models:
         raise ConfigError("evaluation.decision.prefer_when_no_clear_difference must be one of evaluation.models")
 
+    baselines = tuple(section.get("baselines") or ())
+    unknown_baselines = sorted(set(baselines) - VALID_BASELINES)
+    if unknown_baselines or len(set(baselines)) != len(baselines):
+        raise ConfigError(f"evaluation.baselines must be distinct names from {sorted(VALID_BASELINES)}")
+
     return EvaluationConfig(
+        baselines=baselines,
         models=models,
         oof_cv=oof_cv,
         threshold_policy=policy,
@@ -292,7 +302,7 @@ def _parse_evaluation(section: dict[str, Any], training: TrainingConfig) -> Eval
     )
 
 
-def _parse_inference(section: dict[str, Any], evaluation: EvaluationConfig) -> InferenceConfig:
+def _parse_inference(section: dict[str, Any], evaluation: EvaluationConfig, schema: SchemaConfig) -> InferenceConfig:
     where = "inference"
     artifact = str(_require(section, "artifact", where))
     if Path(artifact).name != artifact or not artifact.endswith(".joblib"):
@@ -308,7 +318,31 @@ def _parse_inference(section: dict[str, Any], evaluation: EvaluationConfig) -> I
     reference_rows = int(_require(section, "reference_rows", where))
     if not 1 <= reference_rows <= 100:
         raise ConfigError("inference.reference_rows must be between 1 and 100")
-    return InferenceConfig(artifact=artifact, model=model, threshold=threshold, reference_rows=reference_rows)
+
+    max_missing = _require(section, "max_missing_features", where)
+    n_features = len(schema.feature_columns)
+    if isinstance(max_missing, bool) or not isinstance(max_missing, int) or not 0 <= max_missing < n_features:
+        raise ConfigError(f"inference.max_missing_features must be an integer from 0 to {n_features - 1}")
+
+    limits_raw = _require(section, "numerical_limits", where)
+    if not isinstance(limits_raw, dict) or set(limits_raw) != set(schema.numerical_features):
+        raise ConfigError(
+            f"inference.numerical_limits must give [min, max] for every numerical feature {list(schema.numerical_features)}"
+        )
+    limits: dict[str, tuple[float, float]] = {}
+    for column in schema.numerical_features:
+        bounds = limits_raw[column]
+        if not isinstance(bounds, list | tuple) or len(bounds) != 2:
+            raise ConfigError(f"inference.numerical_limits.{column} must be [min, max]")
+        low, high = float(bounds[0]), float(bounds[1])
+        if not 0.0 <= low < high:
+            raise ConfigError(f"inference.numerical_limits.{column} needs 0 <= min < max, got [{low}, {high}]")
+        limits[column] = (low, high)
+
+    return InferenceConfig(
+        artifact=artifact, model=model, threshold=threshold, reference_rows=reference_rows,
+        max_missing_features=int(max_missing), numerical_limits=MappingProxyType(limits),
+    )
 
 
 def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROOT) -> ProjectConfig:
@@ -387,7 +421,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         feature_engineering=feature_engineering,
         training=training,
         evaluation=evaluation,
-        inference=_parse_inference(_require(raw, "inference", "config"), evaluation),
+        inference=_parse_inference(_require(raw, "inference", "config"), evaluation, schema),
     )
 
 

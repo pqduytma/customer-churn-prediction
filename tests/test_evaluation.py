@@ -51,6 +51,7 @@ class TestEvaluationConfig:
         assert evaluation.threshold_grid[0] == 0.05 and evaluation.threshold_grid[-1] == 0.95
         assert len(evaluation.threshold_grid) == 91
         assert evaluation.primary_metric == "average_precision"
+        assert evaluation.baselines == ("majority_class", "contract_only")
 
     @pytest.fixture
     def write_config(self, tmp_path):
@@ -73,6 +74,8 @@ class TestEvaluationConfig:
             (lambda e: e["bootstrap"].update(n_resamples=10), "bootstrap"),
             (lambda e: e["decision"].update(primary_metric="log_loss"), "primary_metric"),
             (lambda e: e["decision"].update(prefer_when_no_clear_difference="svm"), "prefer_when"),
+            (lambda e: e.update(baselines=["random_guess"]), "evaluation.baselines"),
+            (lambda e: e.update(baselines=["majority_class", "majority_class"]), "evaluation.baselines"),
         ],
     )
     def test_invalid_settings_are_rejected(self, write_config, mutate, message):
@@ -330,6 +333,40 @@ class TestRunEvaluation:
         # In-sample scores are optimistic; out-of-fold ones are not.
         assert roc_auc_score(y_a, oof) < roc_auc_score(y_a, before)
 
+    def test_baselines_are_scored_but_never_recommended(self, run, small_config):
+        baselines = run.baselines
+        assert set(baselines.loc[baselines["kind"] == "baseline", "model"]) == set(small_config.evaluation.baselines)
+        assert set(baselines.loc[baselines["kind"] == "evaluated", "model"]) == set(run.models)
+        assert set(baselines["split"]) == {"train_out_of_fold", "test"}
+        assert run.decision.recommended not in small_config.evaluation.baselines
+        scores = baselines.set_index(["model", "split"])
+        assert scores.loc[("majority_class", "test"), "roc_auc"] == pytest.approx(0.5)
+        for name in run.models:   # the real models beat both references on the ranking metrics
+            for baseline in small_config.evaluation.baselines:
+                assert scores.loc[(name, "test"), "average_precision"] > scores.loc[(baseline, "test"), "average_precision"]
+
+    def test_evaluated_scores_match_the_model_comparison(self, run):
+        evaluated = run.baselines[(run.baselines["kind"] == "evaluated") & (run.baselines["split"] == "test")]
+        for row in evaluated.itertuples():
+            assert row.roc_auc == run.models[row.model].test_metrics[DEFAULT]["roc_auc"]
+
+    def test_in_memory_models_are_not_pinned(self, run):
+        assert run.pipeline_sha256 == dict.fromkeys(run.models)
+
+    def test_pipelines_loaded_from_disk_are_pinned_by_hash(self, small_config, fitted_models, stand_in):
+        """Audit finding M3: the record names exactly which pipeline files were evaluated."""
+        import joblib
+
+        from src.data.load_data import file_sha256
+
+        small_config.models_dir.mkdir(parents=True, exist_ok=True)
+        for name, model in fitted_models.items():
+            joblib.dump(model, small_config.models_dir / f"{name}.joblib")
+        train, test = stand_in
+        pinned = run_evaluation(small_config, train=train, test=test)
+        for name in fitted_models:
+            assert pinned.pipeline_sha256[name] == file_sha256(small_config.models_dir / f"{name}.joblib")
+
     def test_decision_follows_the_rule(self, run, small_config):
         row = run.paired.set_index("metric").loc[small_config.evaluation.primary_metric]
         if row["ci_low"] > 0 or row["ci_high"] < 0:
@@ -352,6 +389,10 @@ def test_outputs_figures_and_report(run, small_config):
 
     record = json.loads(paths["evaluation_run"].read_text(encoding="utf-8"))
     assert record["data"]["threshold_selection"]["split"] == "train"
+    assert set(record["baselines"]["description"]) == set(small_config.evaluation.baselines)
+    assert all("pipeline_sha256" in m for m in record["models"].values())
+    baselines = pd.read_csv(paths["baseline_comparison"])
+    assert list(baselines.columns) == ["model", "kind", "split", "roc_auc", "average_precision"]
     assert record["order_of_operations"].index("loaded test split") > record["order_of_operations"].index(
         "thresholds fixed from out-of-fold training predictions")
 
@@ -359,7 +400,7 @@ def test_outputs_figures_and_report(run, small_config):
     report = report_path.read_text(encoding="utf-8")
     for heading in ("## 2. Threshold analysis", "### 3.1 Model comparison", "### 3.4 Confusion matrices",
                     "### 3.5 Classification reports", "## 4. Business interpretation",
-                    "## 5. Recommendation and rationale"):
+                    "### 3.7 Baselines", "## 5. Recommendation and rationale"):
         assert heading in report
     for question in range(1, 7):
         assert f"**{question}. " in report

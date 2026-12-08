@@ -116,6 +116,20 @@ weighted avg     0.8048    0.7516    0.7643      1409
 
 Markers show each model's selected operating point. The dotted line is a model with no skill: chance on the ROC plot, the churn rate on the precision-recall plot.
 
+### 3.7 Baselines (`reports/metrics/baseline_comparison.csv`)
+
+What the models add over trivial references. The baselines are fitted on the training split and never take part in the decision. Threshold-free metrics only.
+
+- `majority_class`: predicts the training churn rate for every customer (no skill).
+- `contract_only`: logistic regression on the one-hot Contract column alone (churn rate per contract type).
+
+| Model | ROC-AUC (train OOF) | ROC-AUC (test) | PR-AUC (train OOF) | PR-AUC (test) |
+|---|---|---|---|---|
+| Majority Class (baseline) | 0.500 | 0.500 | 0.265 | 0.265 |
+| Contract Only (baseline) | 0.737 | 0.737 | 0.417 | 0.414 |
+| Logistic Regression (evaluated) | 0.845 | 0.840 | 0.658 | 0.627 |
+| Random Forest (evaluated) | 0.846 | 0.843 | 0.657 | 0.650 |
+
 ## 4. Business interpretation
 
 All answers use each model's selected threshold unless stated otherwise. Counts are out of 374 churners and 1,035 retained customers in the test set.
@@ -142,7 +156,7 @@ All answers use each model's selected threshold unless stated otherwise. Counts 
 - **Expected behaviour (test set):** flags 568 of 1,409 customers (40.3%); catches 79.1% of churners [74.8%, 83.1%]; 52.1% of flagged customers actually churn [48.1%, 56.4%].
 - **Why:** PR-AUC (AP) of `random_forest` is higher and the paired PR-AUC (AP) interval [-0.0406, -0.0065] excludes zero.
 - **How strong the evidence is:** Consistency check: out-of-fold PR-AUC (AP) on the training split is Logistic Regression 0.6580 vs Random Forest 0.6569 (difference +0.0011), against -0.0235 on the test set. The training data does **not** reproduce the test-set gap, so the difference is specific to this test sample more than to the models, and it is small in absolute terms. The bootstrap interval covers test-sampling noise only, not the variation from training.
-- **Not claimed:** that either model is better on metrics whose paired interval contains zero (section 3.3); that these numbers will hold on future customers (the data is a single snapshot); that the probabilities are calibrated (balanced class weights shift them up, so they rank customers but are not churn likelihoods).
+- **Not claimed:** that either model is better on metrics whose paired interval contains zero (section 3.3); that these numbers will hold on future customers (the data is a single snapshot); that the scores are calibrated probabilities (balanced class weights shift them up, so they rank customers but are not churn likelihoods; the deployed output is therefore called `churn_score`).
 - **If the business sets a different goal** (e.g. "catch 80% of churners"), use the recall-target row of section 3.2, whose threshold was also fixed on training data.
 
 ## 6. Files
@@ -150,6 +164,7 @@ All answers use each model's selected threshold unless stated otherwise. Counts 
 - `reports/metrics/model_comparison.csv`
 - `reports/metrics/test_bootstrap_ci.csv`
 - `reports/metrics/test_paired_differences.csv`
+- `reports/metrics/baseline_comparison.csv`
 - `reports/metrics/oof_threshold_curves.csv`
 - `reports/metrics/evaluation_run.json`
 - `reports/figures/confusion_matrix.png`
