@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after the Milestone 8 audit and the fixes of its Medium findings (`ecddd6a`). Milestone 8 awaits approval.*
+*Last updated: 2026-12-08, after the Milestone 8 audit and the fixes of its Medium findings (`35dea4c`). Milestone 8 awaits approval.*
 
 ---
 
@@ -29,25 +29,25 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 
 | Milestone | Status | Commit | Reports |
 |---|---|---|---|
-| 1. Project initialisation and dataset investigation | approved | `a0e3416`, restructured in `90bfe08` | `docs/milestone_1_report.md`, `reports/data_investigation.md` |
-| 2. Data cleaning, preprocessing and EDA | approved | `0c98c3c` | `docs/milestone_2_report.md`, `reports/data_cleaning.md` |
-| 3. Feature engineering and leakage prevention | approved | `3d3f0b3` | `docs/milestone_3_report.md`, `reports/data_validation_report.md` |
-| 4. Logistic Regression and Random Forest training | approved | `5654da9` | `docs/milestone_4_report.md`, `reports/model_training_report.md` |
-| 5. Model evaluation and comparison | approved | `7f30b82` | `docs/milestone_5_report.md`, `reports/model_evaluation_report.md` |
-| 6. Model persistence and inference | approved | `527e78a` | `docs/milestone_6_report.md` |
-| 7. Automated testing and documentation | approved | `e7eaf51` | `docs/milestone_7_report.md`, `README.md` |
-| 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed, awaiting approval | `ecddd6a` | `docs/milestone_8_audit_report.md` |
+| 1. Project initialisation and dataset investigation | approved | `dfe4762`, restructured in `09242ad` | `docs/milestone_1_report.md`, `reports/data_investigation.md` |
+| 2. Data cleaning, preprocessing and EDA | approved | `a58120a` | `docs/milestone_2_report.md`, `reports/data_cleaning.md` |
+| 3. Feature engineering and leakage prevention | approved | `5440b4d` | `docs/milestone_3_report.md`, `reports/data_validation_report.md` |
+| 4. Logistic Regression and Random Forest training | approved | `1c50856` | `docs/milestone_4_report.md`, `reports/model_training_report.md` |
+| 5. Model evaluation and comparison | approved | `44c4015` | `docs/milestone_5_report.md`, `reports/model_evaluation_report.md` |
+| 6. Model persistence and inference | approved | `59272f6` | `docs/milestone_6_report.md` |
+| 7. Automated testing and documentation | approved | `c7269e8` | `docs/milestone_7_report.md`, `README.md` |
+| 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed, awaiting approval | `35dea4c` | `docs/milestone_8_audit_report.md` |
 
 Docs-only commits:
-- `28556e9` added this file;
-- `ce76002`, `eaa6f11`, `57e37b9` and `46a57e6` recorded the M4–M7 commit
+- `3e25d2f` added this file;
+- `f2fd40f`, `ae5d0ba`, `a306e99` and `f7fc166` recorded the M4–M7 commit
   hashes here;
-- `a18824b` summarised progress through M5.
+- `f76887c` summarised progress through M5.
 
-The working tree was clean after `46a57e6`; this review's edits come after it.
+The working tree was clean after `f7fc166`; this review's edits come after it.
 
 Test suite after the Milestone 8 fixes: **434 passed, 0 failed, 0 skipped** in 249 s, 96% line coverage of `src/`. After Milestone 7: 357 passed, 96%.
-Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `3d3f0b3`.
+Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `5440b4d`.
 
 ### Progress so far, in one paragraph per milestone
 
@@ -414,7 +414,7 @@ is_churn_risk = proba >= threshold
   - Fresh copy used for the reproduction: the session scratchpad, not part of the repo (safe to delete).
   - The README/context review after approval corrected the reproduction counts: 22 figures
     (4 regenerated) and 12 of 17 text outputs identical. The earlier "23"/"13" counted `.gitkeep`.
-- **Milestone 8 (committed `ecddd6a`, awaiting approval; details in `docs/milestone_8_audit_report.md`):**
+- **Milestone 8 (committed `35dea4c`, awaiting approval; details in `docs/milestone_8_audit_report.md`):**
   - Verdict: PASS WITH OBSERVATIONS, 0 Critical, 0 High, 7 Medium, 10 Low. Held-out metrics were
     independently recomputed and match.
   - Fixed (Medium): M1 a row with more than `inference.max_missing_features` (3) missing features is rejected;
@@ -439,10 +439,12 @@ is_churn_risk = proba >= threshold
     renaming it again.
   - Open: calibration, a non-pickle format and a fairness review remain future work.
 - **Housekeeping:**
-  - **History rewritten (2026-12-08), before any push:** the local path was removed from every
-    commit (it was only ever in two lines of this file). Every commit from `28556e9` onward has a
-    new hash; the hashes in this file and the audit report were updated to match. Files, authors,
-    dates and messages are otherwise unchanged; the current tree was byte-identical after the rewrite.
+  - **History rewritten twice, before the first push:** on 2026-12-08 the local path was removed
+    from every commit (it was only ever in two lines of this file); on 2026-12-09 the author and
+    committer email of every commit was set to the owner's GitHub noreply address, which this repo's
+    `user.email` now also uses. Every commit has a new hash; the hashes in this file and the audit
+    report were updated to match. Otherwise files, names, dates and messages are unchanged, and the
+    current tree was byte-identical after each rewrite.
   - `.gitattributes` (`* text=auto`) added for the LF/CRLF warnings.
   - `src` is an unusual name for an installed package. It follows the owner's
     required file layout.
