@@ -1,0 +1,520 @@
+"""Load the packaged churn model and score new customers (Milestone 6).
+
+The deployable artifact (``models/churn_model.joblib``, written by
+``src.models.train.save_model``) is a **bundle**: a plain dict holding
+
+* ``pipeline``: the *complete* fitted scikit-learn ``Pipeline``:
+  ``[engineer] -> preprocess (impute, scale, one-hot) -> model``. Raw feature
+  columns go in, probabilities come out; nothing is fitted or transformed
+  outside it;
+* ``threshold``: the decision threshold fixed in Milestone 5 on out-of-fold
+  *training* predictions, with where it came from;
+* the training **feature schema**: column names and order, numerical vs
+  categorical, the categories seen in training, and the identifier/target names;
+* a few **reference rows** and the probabilities the pipeline gave them when
+  it was saved, re-scored on every load;
+* the training data fingerprint and the package versions.
+
+Next to it, ``churn_model.json`` holds the same metadata as text and the
+artifact's SHA-256.
+
+Security
+--------
+joblib files are pickles. **Unpickling runs code chosen by whoever wrote the
+file**, so only load artifacts you built yourself or got from a trusted source.
+:func:`load_model` checks the file's SHA-256 against the sidecar (or a hash you
+pass) *before* unpickling, so a corrupted or swapped file is never opened. The
+check does not protect against someone who can rewrite both files: keep
+``models/`` writable only by the training job.
+
+Input handling (:func:`prepare_input`)
+--------------------------------------
+New records get the same row-wise rules as training
+(``src/data/clean_data.py``), then exactly the training feature columns, in
+the training order:
+
+* a missing **column** is an error. Extra columns, including ``Churn``, are
+  dropped and reported. ``customerID`` is passed through, never used;
+* blank / ``None`` / NaN **values** are allowed. A blank ``TotalCharges`` with
+  ``tenure == 0`` becomes 0.0, as in cleaning; every other missing value is
+  filled by the pipeline's imputers (learned on training rows) and listed in
+  ``imputed_features``. A row with every feature missing is rejected;
+* **invalid** values (text in a numeric column, negative or infinite numbers,
+  non-text categories) are errors. All of them are collected and raised
+  together as :class:`InvalidInputError`;
+* **unseen** categories (e.g. a new payment method) are allowed: the one-hot
+  encoder maps them to an all-zero block. They are listed in
+  ``unseen_categories`` and logged, because such predictions are less reliable.
+
+The probability is the model's score for "churn". The models were trained with
+balanced class weights, so it is **not calibrated**: rank customers by it or
+compare it with the threshold, but do not read 0.6 as "60% of such customers
+churn".
+
+Command line::
+
+    python -m src.models.predict --input new_customers.csv --output predictions.csv
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import numbers
+import sys
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import joblib
+import numpy as np
+import pandas as pd
+import sklearn
+from sklearn.compose import ColumnTransformer
+from sklearn.exceptions import NotFittedError
+from sklearn.pipeline import Pipeline
+from sklearn.utils.validation import check_is_fitted
+
+from src.config import ProjectConfig, SchemaConfig, get_config
+from src.data.load_data import file_sha256
+
+logger = logging.getLogger(__name__)
+
+BUNDLE_FORMAT = "customer-churn-model"
+BUNDLE_FORMAT_VERSION = 1
+METADATA_SUFFIX = ".json"
+
+REQUIRED_BUNDLE_KEYS = (
+    "format", "format_version", "model_name", "pipeline", "threshold", "threshold_source",
+    "identifier_column", "target_column", "positive_label", "negative_label",
+    "feature_columns", "numerical_features", "categorical_features", "value_aliases",
+    "known_categories", "reference_input", "reference_proba", "training_data", "environment",
+)
+
+PREDICTION_COLUMNS = (
+    "churn_probability", "churn_prediction", "churn_label", "threshold", "imputed_features", "unseen_categories",
+)
+
+MAX_PROBLEMS_SHOWN = 20
+REFERENCE_TOLERANCE = 1e-9
+
+
+# --------------------------------------------------------------------------- errors
+
+
+class ModelLoadError(RuntimeError):
+    """The model artifact cannot be used."""
+
+
+class ModelIntegrityError(ModelLoadError):
+    """The file is not the one that was saved (checksum mismatch or missing sidecar). It was not unpickled."""
+
+
+class ModelValidationError(ModelLoadError):
+    """The unpickled object is not a usable churn model bundle."""
+
+    def __init__(self, problems: Sequence[str]) -> None:
+        self.problems = list(problems)
+        super().__init__("invalid model bundle: " + "; ".join(self.problems))
+
+
+class InvalidInputError(ValueError):
+    """The records to score are missing columns or contain invalid values."""
+
+    def __init__(self, problems: Sequence[str]) -> None:
+        self.problems = list(problems)
+        shown = self.problems[:MAX_PROBLEMS_SHOWN]
+        more = len(self.problems) - len(shown)
+        message = f"{len(self.problems)} input problem(s): " + "; ".join(shown)
+        if more:
+            message += f"; ... and {more} more"
+        super().__init__(message)
+
+
+# --------------------------------------------------------------------------- loading and validation
+
+
+def default_model_path(config: ProjectConfig | None = None) -> Path:
+    config = config or get_config()
+    return config.models_dir / config.inference.artifact
+
+
+def metadata_path(model_path: Path | str) -> Path:
+    """``models/churn_model.joblib`` -> ``models/churn_model.json``."""
+    return Path(model_path).with_suffix(METADATA_SUFFIX)
+
+
+def read_metadata(model_path: Path | str) -> dict[str, Any]:
+    path = metadata_path(model_path)
+    if not path.is_file():
+        raise ModelIntegrityError(
+            f"{path} not found: without the recorded SHA-256 the artifact cannot be verified, so it is not loaded. "
+            "Re-package it with `python scripts/package_model.py`, or pass expected_sha256 explicitly."
+        )
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_model(
+    path: Path | str | None = None,
+    config: ProjectConfig | None = None,
+    *,
+    expected_sha256: str | None = None,
+    allow_version_mismatch: bool = False,
+) -> dict[str, Any]:
+    """Verify, unpickle and validate a model bundle. **Only load trusted files.**
+
+    1. The file's SHA-256 must equal ``expected_sha256`` or, by default, the
+       one in the JSON sidecar. Otherwise :class:`ModelIntegrityError` is raised
+       and the file is never unpickled.
+    2. The object is unpickled with joblib.
+    3. :func:`validate_model` checks it against the project schema.
+    """
+    config = config or get_config()
+    path = Path(path) if path is not None else default_model_path(config)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"{path} not found. Build it with `python scripts/package_model.py` "
+            "(after scripts/train_models.py and scripts/evaluate_models.py)."
+        )
+    if expected_sha256 is None:
+        expected_sha256 = read_metadata(path).get("sha256")
+    actual = file_sha256(path)
+    if not expected_sha256 or actual != expected_sha256:
+        raise ModelIntegrityError(
+            f"{path.name}: SHA-256 {actual} does not match the recorded {expected_sha256}; refusing to unpickle it"
+        )
+    bundle = joblib.load(path)
+    validate_model(bundle, config.schema, allow_version_mismatch=allow_version_mismatch)
+    return bundle
+
+
+def _version_problems(environment: Mapping[str, Any], allow_mismatch: bool) -> list[str]:
+    saved = environment.get("scikit-learn")
+    if saved != sklearn.__version__ and not allow_mismatch:
+        return [
+            f"saved with scikit-learn {saved}, running {sklearn.__version__}: pickled estimators are only "
+            "supported on the version that wrote them; re-package the model or pass allow_version_mismatch=True"
+        ]
+    return []
+
+
+def validate_model(
+    bundle: Any,
+    schema: SchemaConfig | None = None,
+    *,
+    allow_version_mismatch: bool = False,
+) -> None:
+    """Raise :class:`ModelValidationError` unless ``bundle`` is a complete, working churn model.
+
+    Checks the structure, that the pipeline is fitted and contains its
+    preprocessing (not just a classifier), that it predicts the two classes 0/1,
+    that the threshold is a probability, that the feature schema matches the
+    pipeline and ``schema`` (the project config), the scikit-learn version,
+    and that the stored reference rows still get the probabilities recorded at
+    save time.
+    """
+    if not isinstance(bundle, Mapping):
+        raise ModelValidationError([f"expected a dict bundle, got {type(bundle).__name__}"])
+    missing = [key for key in REQUIRED_BUNDLE_KEYS if key not in bundle]
+    if missing:
+        raise ModelValidationError([f"missing keys {missing}"])
+    if bundle["format"] != BUNDLE_FORMAT or bundle["format_version"] != BUNDLE_FORMAT_VERSION:
+        raise ModelValidationError([
+            f"unsupported format {bundle['format']!r} v{bundle['format_version']}; "
+            f"expected {BUNDLE_FORMAT!r} v{BUNDLE_FORMAT_VERSION}"
+        ])
+
+    problems: list[str] = []
+    pipeline = bundle["pipeline"]
+    if not isinstance(pipeline, Pipeline):
+        raise ModelValidationError([f"pipeline is a {type(pipeline).__name__}, not a scikit-learn Pipeline"])
+    try:
+        check_is_fitted(pipeline)
+    except NotFittedError:
+        raise ModelValidationError(["the pipeline is not fitted"]) from None
+    if not isinstance(pipeline.named_steps.get("preprocess"), ColumnTransformer):
+        problems.append("the pipeline has no 'preprocess' ColumnTransformer: preprocessing was not persisted")
+    if not hasattr(pipeline, "predict_proba"):
+        problems.append("the final step has no predict_proba")
+    classes = list(getattr(pipeline, "classes_", []))
+    if classes != [0, 1]:
+        problems.append(f"the model predicts classes {classes}, expected [0, 1]")
+
+    threshold = bundle["threshold"]
+    if isinstance(threshold, bool) or not isinstance(threshold, numbers.Real) or not 0.0 < float(threshold) < 1.0:
+        problems.append(f"threshold must be a number strictly between 0 and 1, got {threshold!r}")
+
+    columns = list(bundle["feature_columns"])
+    fitted_columns = list(getattr(pipeline, "feature_names_in_", []))
+    if columns != fitted_columns:
+        problems.append(f"feature_columns {columns} differ from the columns the pipeline was fitted on {fitted_columns}")
+    numerical, categorical = list(bundle["numerical_features"]), list(bundle["categorical_features"])
+    if sorted(numerical + categorical) != sorted(columns) or set(numerical) & set(categorical):
+        problems.append("numerical_features and categorical_features must partition feature_columns")
+    if set(bundle["known_categories"]) != set(categorical):
+        problems.append("known_categories must list every categorical feature")
+    if schema is not None:
+        if columns != list(schema.feature_columns):
+            problems.append(f"feature_columns {columns} differ from the configured schema {list(schema.feature_columns)}")
+        if numerical != list(schema.numerical_features) or categorical != list(schema.categorical_features):
+            problems.append("numerical/categorical roles differ from the configured schema")
+        if bundle["identifier_column"] != schema.identifier_column or bundle["target_column"] != schema.target_column:
+            problems.append("identifier/target column names differ from the configured schema")
+
+    problems += _version_problems(bundle["environment"], allow_version_mismatch)
+    if problems:
+        raise ModelValidationError(problems)
+
+    # Behavioural check: the loaded pipeline must reproduce what it predicted when saved.
+    try:
+        proba = predict_proba_prepared(bundle, prepare_input(bundle["reference_input"], bundle).features)
+    except Exception as error:  # noqa: BLE001 - any failure here means the model is unusable
+        raise ModelValidationError([f"the reference rows could not be scored: {error}"]) from error
+    expected = np.asarray(bundle["reference_proba"], dtype=float)
+    if proba.shape != expected.shape or not np.allclose(proba, expected, rtol=0.0, atol=REFERENCE_TOLERANCE):
+        raise ModelValidationError([
+            f"reference predictions changed: saved {np.round(expected, 6).tolist()}, now {np.round(proba, 6).tolist()}"
+        ])
+
+
+# --------------------------------------------------------------------------- input preparation
+
+
+@dataclass
+class PreparedInput:
+    """Model-ready features plus what had to be done to get them."""
+
+    features: pd.DataFrame                    # exactly the training columns, in training order
+    ids: pd.Series | None                     # identifier column, if the input had one
+    imputed: list[list[str]] = field(default_factory=list)          # per row: columns left to the imputers
+    unseen: list[dict[str, str]] = field(default_factory=list)      # per row: column -> unseen category
+    dropped_columns: list[str] = field(default_factory=list)        # input columns the model does not use
+
+
+def _to_frame(records: Any) -> pd.DataFrame:
+    if isinstance(records, pd.DataFrame):
+        return records.copy()
+    if isinstance(records, Mapping):
+        return pd.DataFrame([dict(records)])
+    if isinstance(records, Iterable) and not isinstance(records, str | bytes):
+        rows = list(records)
+        bad = [i for i, row in enumerate(rows) if not isinstance(row, Mapping)]
+        if bad:
+            raise InvalidInputError([f"record {i} is not a mapping of column -> value" for i in bad])
+        return pd.DataFrame([dict(row) for row in rows])
+    raise InvalidInputError([
+        f"expected a DataFrame, a dict or a list of dicts, got {type(records).__name__}"
+    ])
+
+
+def _is_missing(value: Any) -> bool:
+    if value is None or value is pd.NA or value is pd.NaT:
+        return True
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    return isinstance(value, str) and value.strip() == ""
+
+
+def _as_number(value: Any) -> float | None:
+    """A finite or infinite float, or None if the value is not a number."""
+    if isinstance(value, bool | np.bool_):
+        return None
+    if isinstance(value, numbers.Real):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _as_category(value: Any) -> str | None:
+    """Text as stripped text; whole numbers (e.g. SeniorCitizen 0/1) as their digits; else None."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool | np.bool_):
+        return None
+    if isinstance(value, numbers.Integral):
+        return str(int(value))
+    if isinstance(value, numbers.Real) and float(value).is_integer():
+        return str(int(value))
+    return None
+
+
+def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
+    """Turn raw customer records into the exact training feature frame, or raise :class:`InvalidInputError`.
+
+    ``records`` may be a DataFrame, one dict, or a list of dicts. The output keeps
+    the input's row labels (DataFrame index, or 0..n-1).
+    """
+    frame = _to_frame(records)
+    feature_columns = list(bundle["feature_columns"])
+    numerical = list(bundle["numerical_features"])
+    identifier = bundle["identifier_column"]
+
+    problems: list[str] = []
+    if frame.columns.duplicated().any():
+        problems.append(f"duplicated column names: {sorted(set(frame.columns[frame.columns.duplicated()]))}")
+    if len(frame) == 0:
+        problems.append("no records to score")
+    absent = [c for c in feature_columns if c not in frame.columns]
+    if absent:
+        problems.append(f"missing required columns: {absent}")
+    if problems:
+        raise InvalidInputError(problems)
+
+    dropped = [c for c in frame.columns if c not in feature_columns and c != identifier]
+    if dropped:
+        logger.info("ignoring columns the model does not use: %s", dropped)
+    ids = frame[identifier].astype(str) if identifier in frame.columns else None
+
+    features = pd.DataFrame(index=frame.index)
+    for column in feature_columns:
+        raw = frame[column]
+        if column in numerical:
+            values = []
+            for label, value in raw.items():
+                if _is_missing(value):
+                    values.append(np.nan)
+                    continue
+                number = _as_number(value)
+                if number is None:
+                    problems.append(f"row {label!r}: {column}={value!r} is not a number")
+                elif not math.isfinite(number):
+                    problems.append(f"row {label!r}: {column}={value!r} is not finite")
+                elif number < 0:
+                    problems.append(f"row {label!r}: {column}={value!r} is negative")
+                values.append(number if number is not None and math.isfinite(number) else np.nan)
+            features[column] = pd.Series(values, index=frame.index, dtype="float64")
+        else:
+            aliases = bundle["value_aliases"].get(column, {})
+            values = []
+            for label, value in raw.items():
+                if _is_missing(value):
+                    values.append(np.nan)
+                    continue
+                text = _as_category(value)
+                if text is None:
+                    problems.append(f"row {label!r}: {column}={value!r} is not a category label")
+                    values.append(np.nan)
+                else:
+                    values.append(aliases.get(text, text))
+            features[column] = pd.Series(values, index=frame.index, dtype="object")
+
+    # Same rule as cleaning (src/data/clean_data.py): not billed yet, so the total is truly 0.
+    if "TotalCharges" in features and "tenure" in features:
+        features.loc[features["TotalCharges"].isna() & (features["tenure"] == 0), "TotalCharges"] = 0.0
+
+    missing = features.isna()
+    for label in features.index[missing.all(axis=1)]:
+        problems.append(f"row {label!r}: every feature is missing")
+    if problems:
+        raise InvalidInputError(problems)
+
+    known = {column: set(levels) for column, levels in bundle["known_categories"].items()}
+    unseen = [
+        {c: row[c] for c in known if isinstance(row[c], str) and row[c] not in known[c]}
+        for _, row in features.iterrows()
+    ]
+    imputed = [list(features.columns[mask]) for mask in missing.to_numpy()]
+    for label, found in zip(features.index, unseen, strict=True):
+        if found:
+            logger.warning("row %r has categories not seen in training: %s", label, found)
+    return PreparedInput(features=features, ids=ids, imputed=imputed, unseen=unseen, dropped_columns=dropped)
+
+
+# --------------------------------------------------------------------------- prediction
+
+
+def predict_proba_prepared(bundle: Mapping[str, Any], features: pd.DataFrame) -> np.ndarray:
+    """Churn probability (class 1) for an already prepared feature frame."""
+    return bundle["pipeline"].predict_proba(features)[:, 1]
+
+
+def predict(
+    records: Any,
+    model: Mapping[str, Any] | None = None,
+    *,
+    threshold: float | None = None,
+    config: ProjectConfig | None = None,
+) -> pd.DataFrame:
+    """Score new customers.
+
+    Returns one row per input record, in input order, with the identifier (if
+    given) and ``churn_probability``, ``churn_prediction`` (1 = churn),
+    ``churn_label`` (``Yes``/``No``), the ``threshold`` used, and the
+    ``imputed_features`` / ``unseen_categories`` found in that row.
+
+    ``model`` is a bundle from :func:`load_model` (loaded from the configured
+    path when omitted). ``threshold`` overrides the stored one, e.g. to trade
+    precision for recall.
+    """
+    bundle = model if model is not None else load_model(config=config)
+    cutoff = float(bundle["threshold"] if threshold is None else threshold)
+    if not 0.0 < cutoff < 1.0:
+        raise ValueError(f"threshold must be strictly between 0 and 1, got {cutoff}")
+
+    prepared = prepare_input(records, bundle)
+    proba = predict_proba_prepared(bundle, prepared.features)
+    prediction = (proba >= cutoff).astype("int64")
+
+    out = pd.DataFrame(index=prepared.features.index)
+    if prepared.ids is not None:
+        out[bundle["identifier_column"]] = prepared.ids
+    out["churn_probability"] = proba
+    out["churn_prediction"] = prediction
+    out["churn_label"] = np.where(prediction == 1, bundle["positive_label"], bundle["negative_label"])
+    out["threshold"] = cutoff
+    out["imputed_features"] = [", ".join(columns) for columns in prepared.imputed]
+    out["unseen_categories"] = [
+        ", ".join(f"{c}={v}" for c, v in found.items()) for found in prepared.unseen
+    ]
+    return out
+
+
+def predict_one(record: Mapping[str, Any], model: Mapping[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
+    """Score one customer given as a dict; returns plain Python values."""
+    row = predict(record, model, **kwargs).iloc[0]
+    return {key: (value.item() if isinstance(value, np.generic) else value) for key, value in row.items()}
+
+
+# --------------------------------------------------------------------------- command line
+
+
+def read_records_csv(path: Path | str) -> pd.DataFrame:
+    """Read a CSV of customers as text, so blanks stay blank and are handled by :func:`prepare_input`."""
+    return pd.read_csv(path, dtype=str, keep_default_na=False)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Score new customers with the packaged churn model.")
+    parser.add_argument("--input", required=True, type=Path, help="CSV with the raw customer columns")
+    parser.add_argument("--output", type=Path, help="where to write predictions (default: print them)")
+    parser.add_argument("--model", type=Path, help="model artifact (default: models/<inference.artifact>)")
+    parser.add_argument("--threshold", type=float, help="override the stored decision threshold")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    try:
+        bundle = load_model(args.model)
+        predictions = predict(read_records_csv(args.input), bundle, threshold=args.threshold)
+    except (InvalidInputError, ModelLoadError, FileNotFoundError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        predictions.to_csv(args.output, index=False, float_format="%.6f")
+        print(f"wrote {len(predictions)} predictions to {args.output}")
+    else:
+        print(predictions.to_string(index=False))
+    flagged = int(predictions["churn_prediction"].sum())
+    print(f"model {bundle['model_name']} at threshold {predictions['threshold'].iloc[0]:.2f}: "
+          f"{flagged} of {len(predictions)} customers flagged as likely to churn", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -174,3 +174,22 @@ evaluation:
     # preferred: interpretable coefficients, ~4x faster to fit, and a smaller
     # train-vs-CV gap (Milestone 4).
     prefer_when_no_clear_difference: logistic_regression
+
+inference:
+  # Milestone 6: the deployable model (src/models/train.py packages it,
+  # src/models/predict.py loads it). One joblib file holds the COMPLETE fitted
+  # pipeline (feature engineering, imputation, scaling, one-hot encoding and the
+  # classifier) together with its decision threshold and the training feature
+  # schema. Packaging reuses the pipeline evaluated in Milestone 5; nothing is
+  # refitted. A JSON sidecar (same name, .json) records the metadata and the
+  # file's SHA-256, which is checked before the file is unpickled.
+  artifact: churn_model.joblib     # inside models.dir
+  # "recommended" = the model the Milestone 5 decision rule chose
+  # (reports/metrics/evaluation_run.json), or a name from evaluation.models.
+  model: recommended
+  # Which stored threshold to use: selected (policy above, chosen on out-of-fold
+  # training predictions), recall_target, or default_0.5.
+  threshold: selected
+  # Training rows stored in the artifact and re-scored on every load; their
+  # probabilities must match the ones recorded at save time.
+  reference_rows: 5

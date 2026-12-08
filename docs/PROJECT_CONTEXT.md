@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after Milestone 5 was approved (commit `e823f0f`).*
+*Last updated: 2026-12-08, after Milestone 6 was approved (not committed yet).*
 
 ---
 
@@ -34,14 +34,14 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 3. Feature engineering and leakage prevention | approved | `3d3f0b3` | `docs/milestone_3_report.md`, `reports/data_validation_report.md` |
 | 4. Logistic Regression and Random Forest training | approved | `2582f2d` | `docs/milestone_4_report.md`, `reports/model_training_report.md` |
 | 5. Model evaluation and comparison | approved | `e823f0f` | `docs/milestone_5_report.md`, `reports/model_evaluation_report.md` |
-| 6. Model persistence and inference | **next**, not started | – | – |
-| 7. Automated testing and documentation | pending | – | – |
+| 6. Model persistence and inference | approved | – (uncommitted) | `docs/milestone_6_report.md` |
+| 7. Automated testing and documentation | **next**, not started | – | – |
 | 8. Final project audit | pending | – | – |
 
 Docs-only commits: `7965ba1` added this file; `1066239` and `33265a1` recorded the
 M4 and M5 commit hashes here.
 
-Test suite after Milestone 5: **187 passed**, 95% line coverage of `src/` (156 after M4, 121 at `3d3f0b3`).
+Test suite after Milestone 6: **336 passed** (187 after M5), 96% line coverage of `src/` (156 after M4, 121 at `3d3f0b3`).
 
 ### Progress so far, in one paragraph per milestone
 
@@ -60,6 +60,10 @@ Test suite after Milestone 5: **187 passed**, 95% line coverage of `src/` (156 a
    0.843. Random Forest @ 0.50 recommended by the pre-declared rule, on weak
    evidence (the gap is not reproduced out of fold); the models are practically
    equivalent.
+6. **Persistence and inference:** `models/churn_model.joblib` bundles the complete fitted RF
+   pipeline, threshold 0.50 and the training schema (no refit); a JSON sidecar holds metadata
+   and the SHA-256, checked before unpickling. `predict()` applies the cleaning rules, imputes
+   missing values, reports unseen categories and rejects invalid input.
 
 ## 3. Location and environment
 
@@ -115,6 +119,8 @@ Each script does one job:
 | `clean_data.py` | Writes `data/processed/telco_churn_clean.csv` and `reports/data_cleaning.md`. |
 | `prepare_data.py` | Freezes the train/test split, runs the leakage audit and writes `reports/data_validation_report.md`. It exits with code 1 if any check fails. |
 | `evaluate_models.py` | Milestone 5: thresholds from out-of-fold training predictions, then the one evaluation on the test split; writes `reports/model_evaluation_report.md`, `reports/metrics/model_comparison.csv` (+ bootstrap, OOF curves, `evaluation_run.json`) and 4 figures. Needs `models/*.joblib`. |
+| `package_model.py` | Milestone 6: bundles the recommended pipeline + threshold + schema into `models/churn_model.joblib` and `.json`. Needs the M4 and M5 outputs. |
+| `predict.py` | Milestone 6: `--input customers.csv [--output predictions.csv]`; exit code 2 on invalid input. |
 | `train_models.py` | Milestone 4: selects, compares and fits both models on the training split (≈7 min on 16 cores); writes `models/*.joblib`, `reports/metrics/`, `reports/model_training_report.md`. |
 
 To re-execute a notebook:
@@ -146,6 +152,9 @@ src/models/training_report.py  render/write reports/model_training_report.md
 src/models/evaluate.py         classification_metrics, threshold_curve, select_threshold, out_of_fold_probabilities,
                                bootstrap_metrics, decide, run_evaluation, plot_*, save_evaluation_outputs, main
 src/models/evaluation_report.py  render/write reports/model_evaluation_report.md (business answers computed)
+src/models/predict.py          load_model (SHA-256 check, then unpickle), validate_model, prepare_input,
+                               predict, predict_one, CLI main; train.py adds build_model_bundle,
+                               save_model, package_selected_model
 scripts/                       download_data, investigate_data, clean_data, prepare_data
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
@@ -158,14 +167,15 @@ docs/                          milestone_1..5_report.md, this file
 data/raw/                      downloaded CSV (git-ignored)
 data/processed/                clean CSV, train.csv, test.csv (git-ignored);
                                split_manifest.json (committed)
-models/                        logistic_regression.joblib, random_forest.joblib (git-ignored, from train_models.py)
+models/                        logistic_regression.joblib, random_forest.joblib (git-ignored, from train_models.py);
+                               churn_model.joblib + churn_model.json (git-ignored, from package_model.py)
 reports/metrics/               M4: search_<model>.csv, cv_fold_scores.csv, cv_summary.csv,
                                cv_paired_differences.csv, training_run.json
                                M5: model_comparison.csv, test_bootstrap_ci.csv, test_paired_differences.csv,
                                oof_threshold_curves.csv, evaluation_run.json
 ```
 
-Tests per file: `test_preprocessing` 35, `test_training` 35, `test_evaluation` 31, `test_data_validation` 25,
+Tests per file: `test_model_persistence` 149, `test_preprocessing` 35, `test_training` 35, `test_evaluation` 31, `test_data_validation` 25,
 `test_clean_data` 16, `test_load_data` 13, `test_prepare_data` 11,
 `test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5.
 
@@ -233,6 +243,10 @@ Tests per file: `test_preprocessing` 35, `test_training` 35, `test_evaluation` 3
 | Model-choice rule declared in the config before the test run: PR-AUC, paired bootstrap interval must exclude 0, else prefer Logistic Regression (M5) | prevents fitting the recommendation to the test result; applied as written |
 | Recommendation: **Random Forest at threshold 0.50** (M5) | test PR-AUC 0.650 vs 0.627, paired interval [−0.041, −0.007]. **Weak evidence:** out-of-fold training PR-AUC has the opposite order (LR 0.6580 vs RF 0.6569); every other metric shows no clear difference. The models are practically equivalent; LR at 0.52 is a defensible alternative |
 | Model colours in evaluation figures: Logistic Regression = aqua `#00b894` (solid), Random Forest = yellow `#f2a600` (dashed) (M5) | validated pair; avoids the blue/orange already meaning Retained/Churned; line style keeps identity without colour |
+| Deployable artifact = dict bundle of the **whole** fitted pipeline + threshold + schema + reference rows, packaged from the evaluated pipeline without refitting (M6) | preprocessing can never be separated from the classifier; the threshold travels with the model; load re-scores reference rows to prove behaviour is unchanged |
+| SHA-256 in a JSON sidecar, checked **before** unpickling; scikit-learn version mismatch refused by default (M6) | pickles can run code and are version-bound; the check stops corrupted or swapped files, not a determined attacker (keep `models/` trusted) |
+| Missing values allowed and imputed; invalid values and missing columns rejected; unseen categories scored and reported (M6) | mirrors training: the imputers and `handle_unknown="ignore"` were built for this; garbage input fails loudly with every problem listed |
+| Probabilities stay uncalibrated (M6) | calibrating would change the model evaluated in M5; present them as scores/ranking |
 | Chart colours: Retained = blue `#257de0`, Churned = orange `#f47230`, used consistently; correlations use a blue–grey–red diverging scale | follows the dataviz reference palette; the colours never swap between charts |
 
 ## 7. Leakage audit (Milestone 3)
@@ -276,7 +290,16 @@ The result is **PASSED: 9 PASS, 1 WARN, 0 FAIL**. The full report is in
    interpret the results.
 6. **Report only executed results.** When a test fails, say so and show the output.
 
-## 9. Ready-made APIs for Milestone 6
+## 9. Ready-made APIs (Milestone 6 onwards)
+
+```python
+from src.models.predict import load_model, predict, predict_one
+
+model = load_model()                        # models/churn_model.joblib, verified + validated
+predict(new_customers, model)               # DataFrame/dict/list -> probability, class, label, flags
+```
+
+Earlier, lower-level access (still valid):
 
 ```python
 import joblib
@@ -327,11 +350,13 @@ is_churn_risk = proba >= threshold
     evidence (not reproduced out of fold).
   - The evaluation was run twice (second run only to regenerate corrected report
     wording); metric files byte-identical.
-- **Milestone 6:** the fitted pipelines already exist in `models/` (joblib).
-  Add a reload check and a prediction entry point for new customers that uses
-  the recommended model and its stored threshold, handles unseen categories
-  and missing values, and validates input columns. Decide whether to output
-  calibrated probabilities or risk bands.
+- **Milestone 6 (approved; details in `docs/milestone_6_report.md`):**
+  - Artifact: RF pipeline + threshold 0.50 + schema, 3.77 MB; SHA-256 in `churn_model.json`.
+  - Re-packaging changes the bytes (pickle memo sharing), not the predictions.
+  - Decided: no calibration, no risk bands; probability documented as an uncalibrated score.
+  - Open: optional calibration; optional non-pickle format (skops/ONNX); LR `tenure_group` vs
+    imputed `tenure` can disagree when tenure is missing (not used by the deployed RF).
+- **Milestone 7:** automated testing and documentation (not started; wait for approval).
 - **Housekeeping:**
   - LF/CRLF warnings on commit are cosmetic; a `.gitattributes` would silence them.
   - Package versions are ranges; an exact lock file is optional.

@@ -123,6 +123,18 @@ class EvaluationConfig:
     prefer_when_no_clear_difference: str
 
 
+VALID_INFERENCE_THRESHOLDS = frozenset({"selected", "recall_target", "default_0.5"})
+RECOMMENDED_MODEL = "recommended"
+
+
+@dataclass(frozen=True)
+class InferenceConfig:
+    artifact: str           # file name inside models_dir
+    model: str              # "recommended" or a name from evaluation.models
+    threshold: str          # key of the stored thresholds in evaluation_run.json
+    reference_rows: int
+
+
 @dataclass(frozen=True)
 class ProjectConfig:
     random_seed: int
@@ -139,6 +151,7 @@ class ProjectConfig:
     feature_engineering: FeatureEngineeringConfig
     training: TrainingConfig
     evaluation: EvaluationConfig
+    inference: InferenceConfig
 
 
 def _require(section: dict[str, Any], key: str, where: str) -> Any:
@@ -279,6 +292,25 @@ def _parse_evaluation(section: dict[str, Any], training: TrainingConfig) -> Eval
     )
 
 
+def _parse_inference(section: dict[str, Any], evaluation: EvaluationConfig) -> InferenceConfig:
+    where = "inference"
+    artifact = str(_require(section, "artifact", where))
+    if Path(artifact).name != artifact or not artifact.endswith(".joblib"):
+        raise ConfigError("inference.artifact must be a bare file name ending in .joblib, e.g. churn_model.joblib")
+    model = str(_require(section, "model", where))
+    if model != RECOMMENDED_MODEL and model not in evaluation.models:
+        raise ConfigError(
+            f"inference.model must be '{RECOMMENDED_MODEL}' or one of evaluation.models {list(evaluation.models)}"
+        )
+    threshold = str(_require(section, "threshold", where))
+    if threshold not in VALID_INFERENCE_THRESHOLDS:
+        raise ConfigError(f"inference.threshold must be one of {sorted(VALID_INFERENCE_THRESHOLDS)}")
+    reference_rows = int(_require(section, "reference_rows", where))
+    if not 1 <= reference_rows <= 100:
+        raise ConfigError("inference.reference_rows must be between 1 and 100")
+    return InferenceConfig(artifact=artifact, model=model, threshold=threshold, reference_rows=reference_rows)
+
+
 def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROOT) -> ProjectConfig:
     """Read and validate a config file. Relative paths are resolved against ``root``."""
     path = Path(path)
@@ -339,6 +371,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
     )
 
     training = _parse_training(_require(raw, "training", "config"))
+    evaluation = _parse_evaluation(_require(raw, "evaluation", "config"), training)
     return ProjectConfig(
         random_seed=int(_require(project, "random_seed", "project")),
         raw_data_path=root / _require(data, "raw_path", "data"),
@@ -353,7 +386,8 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         preprocessing=preprocessing,
         feature_engineering=feature_engineering,
         training=training,
-        evaluation=_parse_evaluation(_require(raw, "evaluation", "config"), training),
+        evaluation=evaluation,
+        inference=_parse_inference(_require(raw, "inference", "config"), evaluation),
     )
 
 

@@ -5,8 +5,7 @@ A binary classifier that predicts whether a telecom customer will churn
 [IBM Telco Customer Churn](https://github.com/IBM/telco-customer-churn-on-icp4d)
 dataset: 7,043 customers and 21 columns.
 
-> **Status: Milestones 1–5 approved.** Next: Milestone 6, model persistence and
-> inference for new customers.
+> **Status: Milestones 1–6 approved.** Next: Milestone 7, automated testing and documentation.
 
 | Milestone | What it delivered | Reports |
 |---|---|---|
@@ -15,6 +14,7 @@ dataset: 7,043 customers and 21 columns.
 | 3. Feature engineering, leakage prevention | frozen split, guarded test set, leakage audit | [milestone 3](docs/milestone_3_report.md), [validation report](reports/data_validation_report.md) |
 | 4. Model training | Logistic Regression + Random Forest selected by train-only CV | [milestone 4](docs/milestone_4_report.md), [training report](reports/model_training_report.md) |
 | 5. Evaluation and comparison | one test-set evaluation, thresholds from training data, recommendation | [milestone 5](docs/milestone_5_report.md), [evaluation report](reports/model_evaluation_report.md) |
+| 6. Persistence and inference | one verified artifact (full pipeline + threshold + schema), `predict()` for new customers | [milestone 6](docs/milestone_6_report.md) |
 
 **Current result (test set, 1,409 customers):** Logistic Regression ROC-AUC 0.840 /
 PR-AUC 0.627, Random Forest ROC-AUC 0.843 / PR-AUC 0.650. Random Forest at
@@ -42,6 +42,7 @@ src/                       reusable package code (import as `src.…`)
   models/training_report.py  writes reports/model_training_report.md from a training run
   models/evaluate.py       out-of-fold thresholds, one test-set evaluation, bootstrap, figures
   models/evaluation_report.py  writes reports/model_evaluation_report.md (incl. business interpretation)
+  models/predict.py        loads + verifies the packaged model, validates input, predicts new customers
 scripts/
   download_data.py         downloads the dataset and verifies its checksum
   investigate_data.py      validates + profiles the data, writes reports/data_investigation.md
@@ -49,6 +50,8 @@ scripts/
   prepare_data.py          freezes the split, runs the leakage audit, writes reports/data_validation_report.md
   train_models.py          trains and compares the models (same as `python -m src.models.train`)
   evaluate_models.py       evaluates both models on the test split (same as `python -m src.models.evaluate`)
+  package_model.py         packages the recommended model (same as `python -m src.models.train --package`)
+  predict.py               scores a CSV of customers (same as `python -m src.models.predict`)
 notebooks/
   01_data_exploration.ipynb   raw-data investigation (executed, outputs saved)
   02_data_preprocessing.ipynb cleaning, EDA, preprocessing + leakage audit (executed)
@@ -57,7 +60,7 @@ tests/                     pytest suite (synthetic data + checks on the real fil
 data/raw/                  downloaded CSV (git-ignored)
 data/processed/            cleaned data (git-ignored, rebuilt by scripts/clean_data.py)
 reports/                   generated reports and figures; reports/metrics/ holds the CV results
-models/                    fitted model pipelines (git-ignored, rebuilt by scripts/train_models.py)
+models/                    fitted pipelines + churn_model.joblib/.json (git-ignored, rebuilt by the scripts)
 docs/                      milestone reports
 ```
 
@@ -204,6 +207,51 @@ bootstrap and threshold-curve tables, `evaluation_run.json`, and
 `reports/figures/confusion_matrix.png`, `roc_curve.png`,
 `precision_recall_curve.png`, `threshold_analysis.png`. Summary and decision:
 [`docs/milestone_5_report.md`](docs/milestone_5_report.md).
+
+## Package the model and predict for new customers
+
+```powershell
+python scripts/package_model.py
+```
+
+```powershell
+python scripts/predict.py --input new_customers.csv --output predictions.csv
+```
+
+Packaging needs the outputs of `train_models.py` and `evaluate_models.py` and
+refits nothing. It writes **`models/churn_model.joblib`**: one file with the
+complete fitted pipeline (imputation, scaling, one-hot encoding, any engineered
+features and the classifier), the decision threshold (0.50, chosen on
+out-of-fold training predictions), and the training feature schema. It also
+writes **`models/churn_model.json`**, with the metadata (model, parameters,
+threshold source, schema, known categories, package versions) and the
+artifact's SHA-256. Which model and threshold are packaged is set in
+`inference:` in `configs/config.yaml`.
+
+From Python:
+
+```python
+from src.models.predict import load_model, predict
+
+model = load_model()                       # verifies SHA-256, unpickles, validates
+predictions = predict(new_customers, model)  # DataFrame, dict or list of dicts
+```
+
+Input uses the raw dataset columns (`customerID` optional, `Churn` ignored).
+Each result row has `churn_probability`, `churn_prediction` (1 = churn),
+`churn_label`, `threshold`, `imputed_features` and `unseen_categories`.
+- Missing values are imputed with training statistics.
+- Unseen categories are scored and reported.
+- Missing columns and invalid values raise `InvalidInputError`, listing every
+  problem.
+
+The probability is a ranking score, not a calibrated frequency. Details:
+[`docs/milestone_6_report.md`](docs/milestone_6_report.md).
+
+> **Security:** joblib files are pickles, and loading one can run arbitrary
+> code. Only load model files you built or received from a trusted source.
+> `load_model` refuses a file whose SHA-256 does not match its `.json` sidecar,
+> before unpickling it.
 
 ## Run the tests
 
