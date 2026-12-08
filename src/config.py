@@ -54,6 +54,13 @@ class PreprocessingConfig:
 
 
 @dataclass(frozen=True)
+class FeatureEngineeringConfig:
+    enabled: bool
+    collapse_no_service_levels: bool
+    features: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     random_seed: int
     raw_data_path: Path
@@ -66,6 +73,7 @@ class ProjectConfig:
     schema: SchemaConfig
     test_size: float
     preprocessing: PreprocessingConfig
+    feature_engineering: FeatureEngineeringConfig
 
 
 def _require(section: dict[str, Any], key: str, where: str) -> Any:
@@ -139,6 +147,13 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
             f"preprocessing.categorical_imputation must be one of {sorted(VALID_CATEGORICAL_IMPUTATION)}"
         )
 
+    fe = _require(raw, "feature_engineering", "config")
+    feature_engineering = FeatureEngineeringConfig(
+        enabled=bool(_require(fe, "enabled", "feature_engineering")),
+        collapse_no_service_levels=bool(_require(fe, "collapse_no_service_levels", "feature_engineering")),
+        features=tuple(fe.get("features") or ()),
+    )
+
     return ProjectConfig(
         random_seed=int(_require(project, "random_seed", "project")),
         raw_data_path=root / _require(data, "raw_path", "data"),
@@ -151,6 +166,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         schema=schema,
         test_size=test_size,
         preprocessing=preprocessing,
+        feature_engineering=feature_engineering,
     )
 
 

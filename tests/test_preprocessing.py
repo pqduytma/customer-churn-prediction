@@ -195,3 +195,160 @@ class TestRealDataPipeline:
         )
         scores = cross_val_score(pipeline, split.X_train, split.y_train, cv=3, scoring="roc_auc")
         assert scores.shape == (3,) and np.isfinite(scores).all()
+
+
+# =========================================================================== Milestone 3
+from dataclasses import replace  # noqa: E402
+
+from src.features.feature_engineering import (  # noqa: E402
+    ALL_ENGINEERED,
+    ENGINEERED_FEATURES,
+    ChurnFeatureEngineer,
+)
+from src.features.preprocessing import build_feature_pipeline, feature_lists  # noqa: E402
+
+
+@pytest.fixture
+def customers() -> pd.DataFrame:
+    """Cleaned-style rows covering the edge cases of every engineered feature."""
+    addons = {s: ["No"] * 5 for s in ("OnlineSecurity", "OnlineBackup", "DeviceProtection",
+                                      "TechSupport", "StreamingTV", "StreamingMovies")}
+    addons["OnlineSecurity"] = ["Yes", "No", "No internet service", "Yes", "No"]
+    addons["TechSupport"] = ["Yes", "No", "No internet service", "No", "Yes"]
+    return pd.DataFrame(
+        {
+            "tenure": [0, 12, 13, 72, 100],
+            "MonthlyCharges": [50.0, 30.0, 20.0, 100.0, 80.0],
+            "TotalCharges": [0.0, 300.0, np.nan, 7200.0, 8000.0],
+            "Contract": ["Month-to-month", "One year", "Two year", "Two year", "Ten year"],
+            "PaymentMethod": ["Electronic check", "Bank transfer (automatic)", "Mailed check",
+                              "Credit card (automatic)", "Electronic check"],
+            "MultipleLines": ["No phone service", "Yes", "No", "Yes", "No"],
+            **addons,
+        }
+    )
+
+
+class TestChurnFeatureEngineer:
+    def test_tenure_group_bands_are_inclusive_and_open_ended(self, customers):
+        out = ChurnFeatureEngineer().fit_transform(customers)
+        assert out["tenure_group"].tolist() == ["0-12", "0-12", "13-24", "61+", "61+"]
+
+    def test_monthly_charge_change(self, customers):
+        out = ChurnFeatureEngineer().fit_transform(customers)
+        assert out.loc[0, "monthly_charge_change"] == 0.0  # new customer, no history
+        assert out.loc[1, "monthly_charge_change"] == pytest.approx(30.0 - 300.0 / 12)
+        assert np.isnan(out.loc[2, "monthly_charge_change"])  # unknown total stays unknown
+        assert out.loc[3, "monthly_charge_change"] == pytest.approx(0.0)
+
+    def test_contract_months_and_unknown_contract(self, customers):
+        out = ChurnFeatureEngineer().fit_transform(customers)
+        assert out["contract_months"].tolist()[:4] == [1.0, 12.0, 24.0, 24.0]
+        assert np.isnan(out.loc[4, "contract_months"])  # unseen contract -> imputed later
+
+    def test_is_auto_payment(self, customers):
+        out = ChurnFeatureEngineer().fit_transform(customers)
+        assert out["is_auto_payment"].tolist() == [0.0, 1.0, 0.0, 1.0, 0.0]
+
+    def test_addon_service_count_counts_only_yes(self, customers):
+        out = ChurnFeatureEngineer().fit_transform(customers)
+        assert out["addon_service_count"].tolist() == [2.0, 0.0, 0.0, 1.0, 1.0]
+
+    def test_collapses_structural_no_service_levels(self, customers):
+        out = ChurnFeatureEngineer(collapse_no_service_levels=True).fit_transform(customers)
+        assert out.loc[0, "MultipleLines"] == "No"
+        assert out.loc[2, "OnlineSecurity"] == "No"
+        kept = ChurnFeatureEngineer(collapse_no_service_levels=False).fit_transform(customers)
+        assert kept.loc[0, "MultipleLines"] == "No phone service"
+
+    def test_adds_only_the_selected_features(self, customers):
+        engineer = ChurnFeatureEngineer(features=("tenure_group",)).fit(customers)
+        out = engineer.transform(customers)
+        added = set(out.columns) - set(customers.columns)
+        assert added == {"tenure_group"}
+        assert list(engineer.get_feature_names_out())[-1] == "tenure_group"
+
+    def test_is_stateless_fitting_on_other_rows_changes_nothing(self, customers):
+        fitted_on_first_two = ChurnFeatureEngineer().fit(customers.iloc[:2])
+        fitted_on_all = ChurnFeatureEngineer().fit(customers)
+        pd.testing.assert_frame_equal(fitted_on_first_two.transform(customers), fitted_on_all.transform(customers))
+
+    def test_ignores_the_target(self, customers):
+        y_a, y_b = pd.Series([0, 1, 0, 1, 0]), pd.Series([1, 1, 1, 1, 1])
+        a = ChurnFeatureEngineer().fit(customers, y_a).transform(customers)
+        b = ChurnFeatureEngineer().fit(customers, y_b).transform(customers)
+        pd.testing.assert_frame_equal(a, b)
+
+    def test_each_row_depends_only_on_itself(self, customers):
+        whole = ChurnFeatureEngineer().fit_transform(customers)
+        for i in range(len(customers)):
+            alone = ChurnFeatureEngineer().fit_transform(customers.iloc[[i]])
+            pd.testing.assert_frame_equal(alone, whole.iloc[[i]], check_dtype=False)
+
+    def test_does_not_modify_its_input(self, customers):
+        before = customers.copy()
+        ChurnFeatureEngineer().fit_transform(customers)
+        pd.testing.assert_frame_equal(customers, before)
+
+    def test_rejects_missing_columns_and_unknown_features(self, customers):
+        with pytest.raises(ValueError, match="missing input columns"):
+            ChurnFeatureEngineer().fit(customers.drop(columns=["Contract"]))
+        with pytest.raises(ValueError, match="unknown engineered features"):
+            ChurnFeatureEngineer(features=("churn_probability",)).fit(customers)
+
+    def test_every_feature_is_documented_and_built_from_inputs_only(self, schema):
+        assert {f.name for f in ENGINEERED_FEATURES} == set(ALL_ENGINEERED)
+        for feature in ENGINEERED_FEATURES:
+            assert feature.definition and feature.rationale
+            assert set(feature.source_columns) <= set(schema.feature_columns)
+
+
+class TestFeaturePipeline:
+    @pytest.fixture(scope="class")
+    def split(self, config):
+        if not config.raw_data_path.exists():
+            pytest.skip("raw dataset not downloaded: run scripts/download_data.py")
+        cleaned = clean_raw_data(load_raw_data(config=config), config.schema).data
+        X, y = split_features_target(cleaned, config.schema)
+        return split_train_test(X, y, config.test_size, config.random_seed)
+
+    def test_config_default_adds_tenure_group_and_collapses_levels(self, config, split):
+        pipeline = build_feature_pipeline(config).fit(split.X_train)
+        names = list(pipeline.get_feature_names_out())
+        assert len(names) == 45
+        assert "categorical__tenure_group_61+" in names
+        assert not any("No internet service" in n or "No phone service" in n for n in names)
+
+    def test_engineering_can_be_switched_off(self, config, split):
+        pipeline = build_feature_pipeline(config, engineer_features=False).fit(split.X_train)
+        assert "engineer" not in pipeline.named_steps
+        assert len(pipeline.get_feature_names_out()) == 46
+
+    def test_all_features_enabled(self, config, split):
+        everything = replace(config, feature_engineering=replace(config.feature_engineering, features=ALL_ENGINEERED))
+        pipeline = build_feature_pipeline(everything).fit(split.X_train)
+        assert len(pipeline.get_feature_names_out()) == 49
+        numerical, categorical = feature_lists(everything)
+        assert numerical[-4:] == ["monthly_charge_change", "contract_months", "is_auto_payment", "addon_service_count"]
+        assert categorical[-1] == "tenure_group"
+
+    def test_learned_steps_see_only_training_rows(self, config, split):
+        pipeline = build_feature_pipeline(config).fit(split.X_train)
+        scaler = pipeline.named_steps["preprocess"].named_transformers_["numerical"].named_steps["scaler"]
+        assert scaler.n_samples_seen_ == len(split.X_train)
+        encoder = pipeline.named_steps["preprocess"].named_transformers_["categorical"].named_steps["encoder"]
+        before = [c.copy() for c in encoder.categories_]
+        pipeline.transform(split.X_test)
+        assert all((b == a).all() for b, a in zip(before, encoder.categories_))
+
+    def test_new_customer_with_unseen_values_is_transformed_safely(self, config, split):
+        pipeline = build_feature_pipeline(config).fit(split.X_train)
+        customer = split.X_test.head(1).copy()
+        customer[["Contract", "PaymentMethod", "tenure"]] = ["Three year", "Crypto", 95]
+        out = pipeline.transform(customer)
+        assert out.shape == (1, 45) and np.isfinite(out).all()
+
+    def test_full_model_pipeline_cross_validates_on_training_split(self, config, split):
+        model = Pipeline(build_feature_pipeline(config).steps + [("model", LogisticRegression(max_iter=2000))])
+        scores = cross_val_score(model, split.X_train, split.y_train, cv=3, scoring="roc_auc")
+        assert np.isfinite(scores).all()

@@ -5,8 +5,8 @@ A binary classifier that predicts whether a telecom customer will churn
 [IBM Telco Customer Churn](https://github.com/IBM/telco-customer-churn-on-icp4d)
 dataset: 7,043 customers and 21 columns.
 
-> **Status: Milestone 2, data cleaning, EDA and preprocessing.**
-> Feature engineering, modelling, evaluation and inference come in later milestones.
+> **Status: Milestone 3, feature engineering and leakage prevention.**
+> Model training, evaluation and inference come in later milestones.
 
 ## Project structure
 
@@ -19,15 +19,19 @@ src/                       reusable package code (import as `src.…`)
   data/profile_data.py     dtypes, missing/blank values, duplicates, target, identifier profile
   data/clean_data.py       logged, row-wise cleaning; features/target split (ID excluded)
   data/split_data.py       stratified, seeded train/test split
-  features/preprocessing.py  ColumnTransformer: impute + scale numbers, impute + one-hot categories
+  data/prepare_data.py     builds, freezes and reloads the audited train/test split (test set guarded)
+  features/feature_engineering.py  stateless, documented engineered features (ChurnFeatureEngineer)
+  features/preprocessing.py  build_feature_pipeline: engineer -> impute/scale/one-hot (ColumnTransformer)
   visualization/eda.py     churn-rate tables, Cramér's V, consistent EDA plots
 scripts/
   download_data.py         downloads the dataset and verifies its checksum
   investigate_data.py      validates + profiles the data, writes reports/data_investigation.md
   clean_data.py            cleans the data, writes data/processed/ and reports/data_cleaning.md
+  prepare_data.py          freezes the split, runs the leakage audit, writes reports/data_validation_report.md
 notebooks/
   01_data_exploration.ipynb   raw-data investigation (executed, outputs saved)
   02_data_preprocessing.ipynb cleaning, EDA, preprocessing + leakage audit (executed)
+  03_feature_engineering.ipynb feature candidates + train-only cross-validated ablation (executed)
 tests/                     pytest suite (synthetic data + checks on the real file)
 data/raw/                  downloaded CSV (git-ignored)
 data/processed/            cleaned data (git-ignored, rebuilt by scripts/clean_data.py)
@@ -100,6 +104,23 @@ The first writes `data/processed/telco_churn_clean.csv` and the cleaning log
 jupyter nbconvert --to notebook --execute --inplace notebooks/01_data_exploration.ipynb
 ```
 
+## Prepare the train/test split (run before any modelling)
+
+```powershell
+python scripts/prepare_data.py
+```
+
+This writes `data/processed/train.csv`, `test.csv` and `split_manifest.json`, then
+runs the leakage audit and writes `reports/data_validation_report.md`. It exits
+with code 1 if any audit check fails. Later code reads the frozen split with
+`load_split("train")`. The test split needs `load_split("test", final_evaluation=True)`.
+
+To re-run the feature investigation, which takes a few minutes:
+
+```powershell
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=1200 notebooks/03_feature_engineering.ipynb
+```
+
 ## Preprocessing and leakage prevention
 
 - **Cleaning** (`src/data/clean_data.py`) uses only deterministic, row-wise rules:
@@ -115,7 +136,9 @@ jupyter nbconvert --to notebook --execute --inplace notebooks/01_data_exploratio
   - categorical features: most-frequent imputation, then
     `OneHotEncoder(handle_unknown="ignore")`
 
-  Put it first in a `Pipeline` with the model. `fit` on training data learns
+  `build_feature_pipeline()` puts the stateless `ChurnFeatureEngineer` in front
+  (by default `tenure_group`, plus collapsing the redundant "No ... service"
+  levels; see `configs/config.yaml`). Put it first in a `Pipeline` with the model. `fit` on training data learns
   every statistic; test data and new customers are only transformed. Unseen
   categories become all-zero columns instead of errors.
 
@@ -146,4 +169,6 @@ the notebook for the findings. In short:
   row in every column except the ID (all `tenure == 1`); they are kept.
 
 Business observations from the EDA, such as churn by contract, tenure, internet
-service and payment method, are in `docs/milestone_2_report.md`.
+service and payment method, are in `docs/milestone_2_report.md`. Feature
+definitions, the split and the leakage audit are in
+`reports/data_validation_report.md` and `docs/milestone_3_report.md`.

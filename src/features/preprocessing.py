@@ -1,5 +1,10 @@
 """Reusable scikit-learn preprocessing for the churn features.
 
+``build_feature_pipeline`` is the entry point for modelling: an unfitted
+``Pipeline`` of ``ChurnFeatureEngineer`` (stateless engineered features, see
+``feature_engineering.py``) followed by the ``ColumnTransformer`` below. Append
+a model to it and every learned step is fitted on training rows only.
+
 ``build_preprocessor`` returns an *unfitted* ``ColumnTransformer``:
 
 * numerical features: ``SimpleImputer`` then (optionally) ``StandardScaler``
@@ -28,6 +33,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from src.config import PreprocessingConfig, ProjectConfig, get_config
+from src.features.feature_engineering import ChurnFeatureEngineer, engineered_columns
 
 CATEGORICAL_FILL_VALUE = "missing"
 
@@ -88,3 +94,37 @@ def build_preprocessor_from_config(config: ProjectConfig | None = None) -> Colum
 def get_feature_names(fitted_preprocessor: ColumnTransformer) -> list[str]:
     """Output column names, e.g. ``numerical__tenure``, ``categorical__Contract_Two year``."""
     return list(fitted_preprocessor.get_feature_names_out())
+
+
+def feature_lists(config: ProjectConfig | None = None, engineer_features: bool | None = None) -> tuple[list[str], list[str]]:
+    """Numerical and categorical columns the ColumnTransformer receives."""
+    config = config or get_config()
+    enabled = config.feature_engineering.enabled if engineer_features is None else engineer_features
+    numerical = list(config.schema.numerical_features)
+    categorical = list(config.schema.categorical_features)
+    if enabled:
+        selected = config.feature_engineering.features
+        numerical += list(engineered_columns(selected, "numerical"))
+        categorical += list(engineered_columns(selected, "categorical"))
+    return numerical, categorical
+
+
+def build_feature_pipeline(config: ProjectConfig | None = None, engineer_features: bool | None = None) -> Pipeline:
+    """Unfitted ``[engineer] -> preprocess`` pipeline; add a model as the last step.
+
+    ``engineer_features`` overrides ``feature_engineering.enabled`` from the config
+    (useful for comparing with and without engineered features).
+    """
+    config = config or get_config()
+    enabled = config.feature_engineering.enabled if engineer_features is None else engineer_features
+    numerical, categorical = feature_lists(config, enabled)
+    steps: list[tuple[str, object]] = []
+    if enabled:
+        steps.append(
+            ("engineer", ChurnFeatureEngineer(
+                features=config.feature_engineering.features,
+                collapse_no_service_levels=config.feature_engineering.collapse_no_service_levels,
+            ))
+        )
+    steps.append(("preprocess", build_preprocessor(numerical, categorical, config.preprocessing)))
+    return Pipeline(steps)

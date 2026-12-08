@@ -65,3 +65,18 @@ preprocessing:
   numerical_imputation: median        # robust to the right-skew of TotalCharges
   categorical_imputation: most_frequent
   scale_numerical: true               # standardise for linear models; harmless for trees
+
+feature_engineering:
+  # Stateless, row-wise features added inside the model pipeline
+  # (src/features/feature_engineering.py). Definitions: reports/data_validation_report.md.
+  enabled: true
+  # "No internet service"/"No phone service" -> "No": the information is already
+  # in InternetService/PhoneService, so this only removes collinear columns.
+  collapse_no_service_levels: true
+  # Features to add. Available: tenure_group, monthly_charge_change, contract_months,
+  # is_auto_payment, addon_service_count. Only tenure_group improved cross-validated
+  # ROC-AUC on the training split (logistic regression +0.002, better in 11 of 15
+  # paired folds); the others were neutral or slightly negative, so they are off.
+  # Evidence: notebooks/03_feature_engineering.ipynb.
+  features:
+    - tenure_group

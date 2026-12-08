@@ -15,6 +15,8 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+# The manifest is small and lets anyone verify they have the same split.
+!data/processed/split_manifest.json
 
 # Editors / OS
 .vscode/
