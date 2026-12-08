@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after Milestone 7 was approved (commit `8688ae5`).*
+*Last updated: 2026-12-08, after Milestone 7 was approved and committed (`8688ae5`, then `c871a92`). Milestone 8 has not started.*
 
 ---
 
@@ -38,10 +38,16 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 7. Automated testing and documentation | approved | `8688ae5` | `docs/milestone_7_report.md`, `README.md` |
 | 8. Final project audit | **next**, not started | – | – |
 
-Docs-only commits: `7965ba1` added this file; `1066239` and `33265a1` recorded the
-M4 and M5 commit hashes here.
+Docs-only commits:
+- `7965ba1` added this file;
+- `1066239`, `33265a1`, `147502d` and `c871a92` recorded the M4–M7 commit
+  hashes here;
+- `9c71c66` summarised progress through M5.
 
-Test suite after Milestone 7: **357 passed** (336 after M6, 187 after M5), 96% line coverage of `src/` (156 after M4, 121 at `3d3f0b3`).
+The working tree was clean after `c871a92`; this review's edits come after it.
+
+Test suite after Milestone 7: **357 passed, 0 failed, 0 skipped**, 96% line coverage of `src/`.
+Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `3d3f0b3`.
 
 ### Progress so far, in one paragraph per milestone
 
@@ -64,6 +70,11 @@ Test suite after Milestone 7: **357 passed** (336 after M6, 187 after M5), 96% l
    pipeline, threshold 0.50 and the training schema (no refit); a JSON sidecar holds metadata
    and the SHA-256, checked before unpickling. `predict()` applies the cleaning rules, imputes
    missing values, reports unseen categories and rejects invalid input.
+7. **Testing and documentation:** `tests/test_integration.py` runs the whole workflow (raw CSV ->
+   load -> validate -> split/audit -> train -> evaluate -> package -> reload -> predict) on synthetic
+   data and on the real training customers; raw-row inference reproduces the evaluation exactly.
+   +7 targeted unit tests; README rewritten (16 sections, dataset attribution). All README commands
+   were re-run in a fresh environment: every regenerated output byte-identical except fit times.
 
 ## 3. Location and environment
 
@@ -107,10 +118,25 @@ python scripts/clean_data.py
 python scripts/prepare_data.py
 ```
 ```powershell
+python scripts/train_models.py
+```
+```powershell
+python scripts/evaluate_models.py
+```
+```powershell
+python scripts/package_model.py
+```
+```powershell
+python scripts/predict.py --input new_customers.csv --output predictions.csv
+```
+```powershell
 pytest --cov=src --cov-report=term-missing
 ```
+```powershell
+pytest -m integration
+```
 
-Each script does one job:
+Each script does one job, listed here in run order:
 
 | Script | What it does |
 |---|---|
@@ -118,10 +144,10 @@ Each script does one job:
 | `investigate_data.py` | Writes `reports/data_investigation.md`. |
 | `clean_data.py` | Writes `data/processed/telco_churn_clean.csv` and `reports/data_cleaning.md`. |
 | `prepare_data.py` | Freezes the train/test split, runs the leakage audit and writes `reports/data_validation_report.md`. It exits with code 1 if any check fails. |
-| `evaluate_models.py` | Milestone 5: thresholds from out-of-fold training predictions, then the one evaluation on the test split; writes `reports/model_evaluation_report.md`, `reports/metrics/model_comparison.csv` (+ bootstrap, OOF curves, `evaluation_run.json`) and 4 figures. Needs `models/*.joblib`. |
-| `package_model.py` | Milestone 6: bundles the recommended pipeline + threshold + schema into `models/churn_model.joblib` and `.json`. Needs the M4 and M5 outputs. |
-| `predict.py` | Milestone 6: `--input customers.csv [--output predictions.csv]`; exit code 2 on invalid input. |
-| `train_models.py` | Milestone 4: selects, compares and fits both models on the training split (≈7 min on 16 cores); writes `models/*.joblib`, `reports/metrics/`, `reports/model_training_report.md`. |
+| `train_models.py` | Milestone 4: selects, compares and fits both models on the training split (4 min 53 s on 16 cores in the M7 reproduction); writes `models/*.joblib`, `reports/metrics/`, `reports/model_training_report.md`. |
+| `evaluate_models.py` | Milestone 5: thresholds from out-of-fold training predictions, then the one evaluation on the test split (51 s); writes `reports/model_evaluation_report.md`, `reports/metrics/model_comparison.csv` (+ bootstrap, OOF curves, `evaluation_run.json`) and 4 figures. Needs `models/*.joblib`. |
+| `package_model.py` | Milestone 6: bundles the recommended pipeline + threshold + schema into `models/churn_model.joblib` and `.json`, with no refit. Needs the M4 and M5 outputs. |
+| `predict.py` | Milestone 6: `--input customers.csv [--output predictions.csv] [--model path] [--threshold t]`; exit code 2 on invalid input or an unusable model. |
 
 To re-execute a notebook:
 
@@ -135,7 +161,10 @@ Notebook 03 takes a few minutes because it runs cross-validation.
 
 ```
 configs/config.yaml            single source of truth: paths, URL + SHA-256, schema/roles, seed,
-                               split, preprocessing, feature_engineering
+                               split, preprocessing, feature_engineering, training (grids, CV,
+                               selection rule), evaluation (threshold policy, bootstrap, decision rule),
+                               inference (artifact name, model, threshold, reference rows)
+pyproject.toml                 package `src` (editable install); pytest settings and `integration` marker
 src/config.py                  load_config / get_config -> frozen ProjectConfig (validated)
 src/data/load_data.py          load_raw_data (na_filter=False: blanks stay visible), file_sha256
 src/data/validate_data.py      raw-data checks (errors/warnings) + post-split leakage audit (audit_split)
@@ -147,23 +176,27 @@ src/features/feature_engineering.py  ChurnFeatureEngineer + ENGINEERED_FEATURES 
 src/features/preprocessing.py  build_preprocessor (ColumnTransformer), build_feature_pipeline
 src/visualization/eda.py       churn_rate_by, cramers_v, tenure_bands, plot_* helpers, palette
 src/models/train.py            candidate_grid, build_model_pipeline, cross_validate_pipelines, select_candidate,
-                               paired_differences, run_training, save_training_outputs, main
+                               paired_differences, run_training, save_training_outputs, main (--package);
+                               M6: build_model_bundle, save_model, model_metadata, package_selected_model
 src/models/training_report.py  render/write reports/model_training_report.md
 src/models/evaluate.py         classification_metrics, threshold_curve, select_threshold, out_of_fold_probabilities,
                                bootstrap_metrics, decide, run_evaluation, plot_*, save_evaluation_outputs, main
 src/models/evaluation_report.py  render/write reports/model_evaluation_report.md (business answers computed)
 src/models/predict.py          load_model (SHA-256 check, then unpickle), validate_model, prepare_input,
-                               predict, predict_one, CLI main; train.py adds build_model_bundle,
-                               save_model, package_selected_model
-scripts/                       download_data, investigate_data, clean_data, prepare_data
+                               predict, predict_one, CLI main; errors InvalidInputError, ModelIntegrityError,
+                               ModelValidationError
+scripts/                       download_data, investigate_data, clean_data, prepare_data, train_models,
+                               evaluate_models, package_model, predict (thin wrappers around src/)
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
-tests/                         187 tests (conftest builds a synthetic raw frame from the real schema)
+tests/                         357 tests: one file per area + test_integration.py (end-to-end workflow);
+                               conftest builds a synthetic raw frame from the real schema
 reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
                                model_training_report.md, model_evaluation_report.md,
                                figures/ (01_*, 02_01..02_14, 03_*, confusion_matrix, roc_curve,
-                               precision_recall_curve, threshold_analysis)
-docs/                          milestone_1..5_report.md, this file
+                               precision_recall_curve, threshold_analysis): 22 PNGs
+docs/                          milestone_1..7_report.md, this file
+README.md                      16 sections: overview ... limitations, future work; real commands and results
 data/raw/                      downloaded CSV (git-ignored)
 data/processed/                clean CSV, train.csv, test.csv (git-ignored);
                                split_manifest.json (committed)
@@ -271,7 +304,7 @@ The result is **PASSED: 9 PASS, 1 WARN, 0 FAIL**. The full report is in
   `TotalCharges` stop at the month they left. This is inherent to the data, not
   a pipeline leak.
 
-## 8. Rules the code follows (keep them in Milestone 6+)
+## 8. Rules the code follows (keep them in every later change)
 
 1. **Never fit anything on test data.** Model selection, tuning and feature
    selection use **cross-validation on the training split** only. Read the
@@ -289,6 +322,16 @@ The result is **PASSED: 9 PASS, 1 WARN, 0 FAIL**. The full report is in
 5. **Reusable code goes in `src/`, with tests.** Notebooks only call it and
    interpret the results.
 6. **Report only executed results.** When a test fails, say so and show the output.
+7. **The test suite never reads the real held-out test split.** End-to-end
+   tests use synthetic data, a stand-in split carved from the training split
+   (`test_evaluation.py`), or the real training customers only
+   (`test_integration.py`).
+8. **New customers are scored only through `src.models.predict`.** `load_model`
+   verifies and validates the artifact, and `prepare_input` applies the cleaning
+   rules and the exact training schema. Do not call `pipeline.predict_proba` on
+   raw records (see §9).
+9. **Docs quote executed runs.** When outputs change, re-run the commands and
+   update README §11–§13, the milestone report and this file together.
 
 ## 9. Ready-made APIs (Milestone 6 onwards)
 
@@ -299,7 +342,7 @@ model = load_model()                        # models/churn_model.joblib, verifie
 predict(new_customers, model)               # DataFrame/dict/list -> probability, class, label, flags
 ```
 
-Earlier, lower-level access (still valid):
+Lower-level access to the evaluated pipeline, for analysis only:
 
 ```python
 import joblib
@@ -311,20 +354,25 @@ config = get_config()
 pipeline = joblib.load(config.models_dir / "random_forest.joblib")      # recommended model
 record = json.loads((config.reports_dir / "metrics" / "evaluation_run.json").read_text())
 threshold = record["models"]["random_forest"]["thresholds"]["selected"]  # 0.50, fixed on training data
-proba = pipeline.predict_proba(new_customers)[:, 1]                     # raw input columns, ID optional
+proba = pipeline.predict_proba(X)[:, 1]   # X: CLEANED features, e.g. from load_split("train")
 is_churn_risk = proba >= threshold
 ```
 
-- The pipeline starts from raw input columns (the 19 features; `customerID` is
-  dropped by the ColumnTransformer), and unseen categories become all-zero one-hot
-  columns.
+- The bare pipeline expects **cleaned** features: `SeniorCitizen` as No/Yes and
+  `TotalCharges` numeric. Given raw CSV rows (`SeniorCitizen` 0/1), it does
+  **not** raise; it silently returns different probabilities. On the first 20
+  raw customers the gap was up to 0.032 compared with `predict()` (checked
+  2026-12-08). `predict()` applies the cleaning rules first, so use it for new
+  customers.
+- `customerID` is dropped by the ColumnTransformer, and unseen categories
+  become all-zero one-hot columns.
 - `python scripts/train_models.py` rebuilds `models/*.joblib`; `python
   scripts/evaluate_models.py` re-runs the evaluation (deterministic: the metric
   files are byte-identical across runs).
 - Probabilities are **not calibrated** (balanced class weights); present them as
   a ranking or risk band, or calibrate on training data first.
 
-## 10. Open items for the next milestones
+## 10. Milestone notes and open items
 
 - **Milestone 4 (approved; details in `docs/milestone_4_report.md` and `reports/model_training_report.md`):**
   - Selection: stratified 5-fold on train; best mean ROC-AUC, ties within one
@@ -361,8 +409,21 @@ is_churn_risk = proba >= threshold
     real training customers only (the suite never reads the real test split); `pytest -m integration`.
   - README rewritten (16 sections, attribution: IBM repo, Apache-2.0, archived 2024-07-22, CSV licence unstated).
   - Fresh-environment reproduction: all README commands exit 0; outputs byte-identical except fit times.
-  - Open for the final audit: local Windows path (username) in this file; no CI; dataset licence unstated.
-- **Milestone 8:** final project audit (not started; wait for approval).
+  - Requirement-to-test traceability table in `docs/milestone_7_report.md` §2.
+  - Fresh copy used for the reproduction: the session scratchpad, not part of the repo (safe to delete).
+  - The README/context review after approval corrected the reproduction counts: 22 figures
+    (4 regenerated) and 12 of 17 text outputs identical. The earlier "23"/"13" counted `.gitkeep`.
+- **Milestone 8 (next; not started, wait for the owner's instructions):** final project audit.
+  Open items to decide there:
+  1. This file names the local Windows path, which includes the username
+     (§3). It is not a secret, but it should go before publishing.
+  2. The dataset CSV has no licence of its own. The IBM repository is
+     Apache-2.0 and archived; the README attributes it and does not
+     redistribute the file.
+  3. There is no CI workflow and no exact dependency lock file.
+  4. Calibration, a non-pickle model format and a fairness review are
+     documented as future work.
+  5. The LF/CRLF warnings on commit could be silenced with `.gitattributes`.
 - **Housekeeping:**
   - LF/CRLF warnings on commit are cosmetic; a `.gitattributes` would silence them.
   - Package versions are ranges; an exact lock file is optional.

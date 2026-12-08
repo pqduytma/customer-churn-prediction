@@ -124,7 +124,9 @@ new Python 3.12.10 virtual environment:
 | `pytest --cov=src` | **357 passed**, 96% coverage |
 
 Outputs compared with the committed ones:
-- 13 text, CSV and JSON outputs and all 23 figures are **byte-identical**,
+- 12 of the 17 regenerated text, CSV and JSON outputs and all 4 regenerated
+  evaluation figures are **byte-identical** (the 18 notebook figures were not
+  re-executed),
   including the evaluation metrics, the evaluation report and the split
   manifest.
 - `models/random_forest.joblib` is byte-identical, and both models give

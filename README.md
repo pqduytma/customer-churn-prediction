@@ -9,7 +9,9 @@ IBM Telco Customer Churn dataset. The project covers the full workflow:
 - a verified model artifact;
 - a prediction API and command line for new customers.
 
-> **Status:** Milestones 1–7 approved. Milestone 8 (final audit) is next.
+> **Status:** Milestones 1–7 approved (latest commit `c871a92`). Milestone 8, the
+> final audit, is next.
+>
 > **Resuming work?** Read [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md) first.
 
 ## Contents
@@ -71,8 +73,9 @@ GitHub repository [IBM/telco-customer-churn-on-icp4d](https://github.com/IBM/tel
 (file [`data/Telco-Customer-Churn.csv`](https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv)).
 The repository is released under the **Apache License 2.0** and has been archived
 (read-only) by IBM since 22 July 2024. Its README does not state a separate
-licence or origin for the CSV. The dataset is © IBM and is used here for
-education and non-commercial portfolio work. It is **not redistributed**:
+licence or origin for the CSV, so this project credits IBM as the publisher
+and uses the data for education and non-commercial portfolio work only. The
+CSV is **not redistributed**:
 `scripts/download_data.py` downloads it from the source above and rejects any
 file whose SHA-256 differs from the one pinned in the config
 (`16320c9c…5e91`, 970,457 bytes).
@@ -199,8 +202,8 @@ local scripts for your user once:
 `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`.
 On macOS/Linux use `python3 -m venv .venv` and `source .venv/bin/activate`.
 
-Then get and prepare the data. Each command writes the report named in its
-description and exits with code 1 if its checks fail:
+Then get and prepare the data. Each command writes the output named below
+and stops with a non-zero exit code if its checks fail:
 
 ```powershell
 python scripts/download_data.py
@@ -424,12 +427,19 @@ downloaded data skip with a reason until `download_data.py` and
 `prepare_data.py` have run. [`docs/milestone_7_report.md`](docs/milestone_7_report.md)
 maps every testing requirement to the tests that cover it.
 
-**Reproducibility check (Milestone 7):** the commands in §7–§11 were run in
-order in a fresh copy of the repository with a new virtual environment.
-Every command exited with code 0. The fresh copy downloaded the same file (SHA-256 verified), and its suite also gave 357 passed. Compared with the committed outputs:
-- all 23 figures and 13 text, CSV and JSON outputs were **byte-identical**,
-  including `model_comparison.csv`, `evaluation_run.json`, the evaluation
-  report and the split manifest;
+**Reproducibility check (Milestone 7, 2026-12-08):** the commands in §7–§11
+were run in order in a fresh copy of the repository (tracked files only: no
+data, models or environment), with a new Python 3.12.10 virtual environment.
+They were run from Git Bash with the environment's own `python` instead of an
+activated PowerShell session; the commands are otherwise the same. Every
+command exited with code 0, the fresh copy downloaded the same file (SHA-256
+verified), and its test suite also gave 357 passed. The notebooks were not
+re-executed. Compared with the committed outputs:
+- the 4 regenerated evaluation figures were **byte-identical**. The 18
+  notebook figures were not regenerated;
+- 12 of the 17 regenerated text, CSV and JSON outputs were **byte-identical**,
+  including `model_comparison.csv`, `evaluation_run.json`, the data and
+  evaluation reports and the split manifest;
 - `random_forest.joblib` was byte-identical, and both models gave identical
   probabilities on all 5,634 training rows;
 - the only differences were the recorded fit times in 5 training outputs,
