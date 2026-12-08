@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after Milestone 6 was approved (not committed yet).*
+*Last updated: 2026-12-08, after Milestone 6 was approved (commit `42f82cc`).*
 
 ---
 
@@ -34,7 +34,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 3. Feature engineering and leakage prevention | approved | `3d3f0b3` | `docs/milestone_3_report.md`, `reports/data_validation_report.md` |
 | 4. Logistic Regression and Random Forest training | approved | `2582f2d` | `docs/milestone_4_report.md`, `reports/model_training_report.md` |
 | 5. Model evaluation and comparison | approved | `e823f0f` | `docs/milestone_5_report.md`, `reports/model_evaluation_report.md` |
-| 6. Model persistence and inference | approved | – (uncommitted) | `docs/milestone_6_report.md` |
+| 6. Model persistence and inference | approved | `42f82cc` | `docs/milestone_6_report.md` |
 | 7. Automated testing and documentation | **next**, not started | – | – |
 | 8. Final project audit | pending | – | – |
 
