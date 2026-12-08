@@ -435,9 +435,10 @@ is_churn_risk = proba >= threshold
     `data.sha256`, no `.part` leftovers; L8 split CSV hashes in the manifest, checked by `load_split`;
     L10 corrected resampled t-test in the CV comparison (all p > 0.1). The pipeline was re-run end to
     end: both model files byte-identical, scores unchanged, only fit times differ.
-  - Open: **L9** (rename the `src` package) is the owner's decision, because the layout is an owner
-    requirement; the old local path is still in earlier commits' history; calibration, a non-pickle
-    format and a fairness review remain future work.
+  - **L9 closed by owner decision (2026-12-08): keep the `src` package and layout.** Do not propose
+    renaming it again.
+  - Open: the old local path is still in earlier commits' history; calibration, a non-pickle format
+    and a fairness review remain future work.
 - **Housekeeping:**
   - `.gitattributes` (`* text=auto`) added for the LF/CRLF warnings.
   - `src` is an unusual name for an installed package. It follows the owner's

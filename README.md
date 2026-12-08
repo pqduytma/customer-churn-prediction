@@ -542,4 +542,3 @@ Not committed:
 - Serve `predict()` behind a small API (e.g. FastAPI) with input-schema
   validation, and monitor input drift and unseen-category rates.
 - Use a non-pickle model format (skops or ONNX) and track experiments (MLflow).
-- Rename the `src` package (audit finding L9, left open: the layout is an owner requirement).

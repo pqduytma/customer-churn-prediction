@@ -314,7 +314,7 @@ fixed in §13). Every result below comes from executed code.
 | L6 | fixed | (a) The old sidecar is deleted before the artifact is written, and the new one is written atomically, so a failed save can never leave a loadable pair with a stale hash. (b) `data.sha256` is mandatory and validated in the config, and `download()` refuses an empty hash. (c) A failed download removes its `.part` file. | `TestAtomicSave`, `test_dataset_hash_is_mandatory` (4 cases), new `tests/test_download_data.py` (4 tests, network mocked) |
 | L7 | fixed in §13 | The README status line was updated in `15ef9c4`. | – |
 | L8 | fixed | The manifest records each split CSV's SHA-256, and `load_split` refuses an edited file (for example one flipped label) or a manifest without hashes. The CSVs are written with `\n` line endings so the hash is the same on every OS. | `test_edited_content_is_rejected`, `test_manifest_records_file_hashes`, `test_manifest_without_file_hashes_asks_for_a_refreeze` |
-| L9 | **open, owner decision** | Renaming the `src` package conflicts with the file layout the owner required (recorded in `PROJECT_CONTEXT.md`), so it was not changed. | – |
+| L9 | **closed: kept by owner decision** | The owner decided (2026-12-08) to keep the `src` package and its file layout, which is their stated requirement. The name is unconventional but works (editable install, pytest `pythonpath`), so this is accepted, not a defect. | – |
 | L10 | fixed | `paired_differences` adds Nadeau and Bengio's corrected resampled t-test, which the training report shows. Results for LR − RF over 15 folds: ROC-AUC t = −1.65, p = 0.121; PR-AUC t = −0.81, p = 0.433; every metric has p > 0.1, which confirms "no winner" from cross-validation. The evaluation report already stated that the bootstrap covers test-sampling noise only. | `test_corrected_t_test_matches_the_formula`, `test_corrected_t_test_is_nan_without_variation`, `test_paired_differences_add_the_corrected_test_only_when_asked` |
 
 **Re-run results.** The whole pipeline was re-run: `prepare_data`, `train_models`, `evaluate_models`, `package_model`.
@@ -326,5 +326,5 @@ fixed in §13). Every result below comes from executed code.
 - Full suite: **434 passed, 0 failed, 0 skipped** in 249 s, 96% line coverage of `src/` (403 before these fixes).
 
 **Status after the fixes:** PASS WITH OBSERVATIONS. No Critical, High or Medium
-finding remains open, and the only open Low finding (L9) is an owner decision.
+finding remains open, and every Low finding is fixed or, for L9, closed by the owner's decision to keep the `src` layout.
 CI (M5) is still unverified until the workflow has run on GitHub.
