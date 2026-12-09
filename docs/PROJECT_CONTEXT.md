@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-08, after the Milestone 8 audit and the fixes of its Medium findings (`35dea4c`). Milestone 8 awaits approval.*
+*Last updated: 2026-12-09, after the Milestone 8 fixes, the first push to GitHub and the first CI runs. Milestone 8 awaits approval.*
 
 ---
 
@@ -22,8 +22,10 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
   milestone**.
 - **Never invent model results or claim tests passed without running them.**
   Every number in the docs comes from executed code.
-- Commit only when the owner asks. Commits so far are on `main`, with no remote
-  and no push.
+- Commit and push only when the owner asks. All work is on `main`, which tracks
+  `origin/main` on the public GitHub repository
+  <https://github.com/pqduytma/customer-churn-prediction> (first pushed 2026-12-09).
+  The history is public now: do not rewrite it.
 
 ## 2. Status
 
@@ -36,17 +38,23 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 5. Model evaluation and comparison | approved | `44c4015` | `docs/milestone_5_report.md`, `reports/model_evaluation_report.md` |
 | 6. Model persistence and inference | approved | `59272f6` | `docs/milestone_6_report.md` |
 | 7. Automated testing and documentation | approved | `c7269e8` | `docs/milestone_7_report.md`, `README.md` |
-| 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed, awaiting approval | `35dea4c` | `docs/milestone_8_audit_report.md` |
+| 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed (`35dea4c`), Low findings fixed (`e7e00a7`), L9 closed by owner decision (`1db719b`); awaiting approval | `35dea4c` | `docs/milestone_8_audit_report.md` |
 
-Docs-only commits:
+Other commits:
 - `3e25d2f` added this file;
-- `f2fd40f`, `ae5d0ba`, `a306e99` and `f7fc166` recorded the M4–M7 commit
+- `f2fd40f`, `ae5d0ba`, `a306e99`, `f7fc166` and `e2e6354` recorded the M4–M8 commit
   hashes here;
-- `f76887c` summarised progress through M5.
+- `f76887c` summarised progress through M5; `014157c` reviewed the README and this file after M7;
+- `7759e08` and `3e9b053` updated the cited hashes after the two history rewrites (§10, Housekeeping);
+- `826d95d` moved CI to `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
 
-The working tree was clean after `f7fc166`; this review's edits come after it.
-
-Test suite after the Milestone 8 fixes: **434 passed, 0 failed, 0 skipped** in 249 s, 96% line coverage of `src/`. After Milestone 7: 357 passed, 96%.
+Test suite after the Milestone 8 fixes: **434 passed, 0 failed, 0 skipped** in 249 s locally, 96% line coverage of `src/`. After Milestone 7: 357 passed, 96%.
+On GitHub Actions (Ubuntu, Python 3.12, `requirements-lock.txt`), 2026-12-09:
+- `tests` job, every push: 432 passed, 2 skipped, 96.32% coverage. The 2 skips are the
+  packaged-artifact tests, because this job trains no model.
+- `full-pipeline` job, run by hand (runs 48190408824 on v4/v5 actions and 48194579065 on v7):
+  **434 passed, 0 skipped**, the same selected hyperparameters and the same test scores as the
+  committed ones (RF ROC-AUC 0.8433 / PR-AUC 0.6502 at 0.50; LR 0.8396 / 0.6266 at 0.52).
 Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `5440b4d`.
 
 ### Progress so far, in one paragraph per milestone
@@ -427,8 +435,8 @@ is_churn_risk = proba >= threshold
   - Bundle format is now **version 2** (input policy + training ranges); v1 artifacts are refused.
   - The evaluation was re-run for M3/M6 (models unchanged): all earlier metric files and figures are
     byte-identical; `evaluation_run.json` and the evaluation report only gained the new entries.
-  - Not verified: the CI workflow has not run on GitHub (no remote), and the lock file was produced on
-    Windows (`pywinpty` is marked Windows-only).
+  - M5 verified on 2026-12-09: both CI jobs passed on GitHub (§2). The lock file, produced on Windows
+    (`pywinpty` is marked Windows-only), installs cleanly on Ubuntu.
   - Low findings fixed after that (audit §14): L2 category labels normalised to the training spelling;
     L3 generalisation table in the evaluation report (§3.8); L4 the training report says when the
     tie-breaker chose; L5 packaging moved to `src/models/persistence.py`; L6 atomic sidecar, mandatory
@@ -444,7 +452,19 @@ is_churn_risk = proba >= threshold
     committer email of every commit was set to the owner's GitHub noreply address, which this repo's
     `user.email` now also uses. Every commit has a new hash; the hashes in this file and the audit
     report were updated to match. Otherwise files, names, dates and messages are unchanged, and the
-    current tree was byte-identical after each rewrite.
+    current tree was byte-identical after each rewrite. The backups taken before each rewrite were
+    deleted, so the old history no longer exists anywhere.
+  - **GitHub (2026-12-09):** public repository <https://github.com/pqduytma/customer-churn-prediction>,
+    created with `gh repo create` and pushed from `main`.
+  - **CI on Linux vs the committed outputs:** the `full-pipeline` job regenerates 11 files that differ
+    from the committed (Windows-built) ones: the 4 evaluation figures (bytes only), the CV and search
+    CSVs, `training_run.json`, `model_training_report.md` and 6 lines of `evaluation_run.json`. The
+    scores it prints match exactly, and the same 11 files differ by the same amounts on both manual
+    runs, so the Linux build is consistent with itself. The job prints only `git diff --stat`, so the
+    changed lines themselves have not been inspected; fit times and the model-file hashes are the
+    likely cause, not confirmed.
+  - CI actions: `actions/checkout@v7` and `actions/setup-python@v7` since `826d95d`; this removed the
+    Node.js 20 deprecation warning that v4/v5 produced. No breaking change in v5–v7 applies here.
   - `.gitattributes` (`* text=auto`) added for the LF/CRLF warnings.
   - `src` is an unusual name for an installed package. It follows the owner's
     required file layout.

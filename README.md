@@ -1,5 +1,7 @@
 # Customer Churn Prediction
 
+[![tests](https://github.com/pqduytma/customer-churn-prediction/actions/workflows/tests.yml/badge.svg)](https://github.com/pqduytma/customer-churn-prediction/actions/workflows/tests.yml)
+
 A reproducible binary classifier that predicts whether a telecom customer will
 churn (`1` = churned, `0` = retained). It is built with scikit-learn on the
 IBM Telco Customer Churn dataset. The project covers the full workflow:
@@ -11,7 +13,8 @@ IBM Telco Customer Churn dataset. The project covers the full workflow:
 
 > **Status:** Milestones 1–7 approved. Milestone 8, the final audit, is done:
 > [`docs/milestone_8_audit_report.md`](docs/milestone_8_audit_report.md)
-> (PASS WITH OBSERVATIONS; its Medium findings are fixed, §13 of that report).
+> (PASS WITH OBSERVATIONS; its Medium and Low findings are fixed, §13–§14 of that report).
+> CI runs on GitHub Actions and passes (§13 below).
 >
 > **Resuming work?** Read [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md) first.
 
@@ -182,8 +185,16 @@ LICENSE                    MIT, for the code and docs (not the dataset)
 
 ## 7. Environment setup
 
-Windows PowerShell, from the project folder. Requires Python 3.10 or later;
-developed and tested on 3.12.
+Windows PowerShell. Requires Python 3.10 or later; developed and tested on 3.12.
+Get the code first, then run the rest from the project folder:
+
+```powershell
+git clone https://github.com/pqduytma/customer-churn-prediction.git
+```
+
+```powershell
+cd customer-churn-prediction
+```
 
 ```powershell
 py -3.12 -m venv .venv
@@ -442,6 +453,19 @@ pytest -m integration
 ```
 
 **Latest result (2026-12-08, after the Milestone 8 fixes):** **434 passed, 0 failed, 0 skipped** in 249 s, with **96% line coverage** of `src/` (14 of them are the integration tests; `pytest -m integration` took 32 s in Milestone 7).
+
+**Continuous integration** ([`.github/workflows/tests.yml`](.github/workflows/tests.yml), Ubuntu,
+Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
+- `tests`, on every push and pull request: downloads and verifies the dataset,
+  freezes the split and runs the suite with a 90% coverage floor. Latest
+  result (2026-12-09): 432 passed, 2 skipped, 96.32% coverage. The 2 skips are
+  the packaged-model tests, because this job trains no model.
+- `full-pipeline`, weekly (Mondays 05:00 UTC) or started by hand: also trains,
+  evaluates and packages the model, then runs the whole suite. Latest result
+  (2026-12-09): **434 passed, 0 skipped**, with the same selected models and
+  the same test scores as the committed reports. Its regenerated figures and
+  training CSVs are not byte-identical to the committed ones, which were built
+  on Windows; the scores match.
 
 The suite has one file per module (data loading, validation, cleaning,
 preparation, leakage audit, preprocessing, EDA, training, evaluation,
