@@ -52,9 +52,11 @@ Test suite after the Milestone 8 fixes: **434 passed, 0 failed, 0 skipped** in 2
 On GitHub Actions (Ubuntu, Python 3.12, `requirements-lock.txt`), 2026-12-09:
 - `tests` job, every push: 432 passed, 2 skipped, 96.32% coverage. The 2 skips are the
   packaged-artifact tests, because this job trains no model.
-- `full-pipeline` job, run by hand (runs 48190408824 on v4/v5 actions and 48194579065 on v7):
-  **434 passed, 0 skipped**, the same selected hyperparameters and the same test scores as the
-  committed ones (RF ROC-AUC 0.8433 / PR-AUC 0.6502 at 0.50; LR 0.8396 / 0.6266 at 0.52).
+- `full-pipeline` job, run by hand three times: 48190408824 (v4/v5 actions, `3e9b053`),
+  48194579065 (v7, `826d95d`) and 48326808759 (v7, `ce28977`, 9 min 6 s). Every run:
+  **434 passed, 0 skipped**, 96% coverage, leakage audit 9 PASS / 1 WARN, the same selected
+  hyperparameters and the same test scores as the committed ones (RF ROC-AUC 0.8433 / PR-AUC
+  0.6502 at 0.50, 296 of 374 churners caught; LR 0.8396 / 0.6266 at 0.52).
 Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `5440b4d`.
 
 ### Progress so far, in one paragraph per milestone
@@ -459,8 +461,8 @@ is_churn_risk = proba >= threshold
   - **CI on Linux vs the committed outputs:** the `full-pipeline` job regenerates 11 files that differ
     from the committed (Windows-built) ones: the 4 evaluation figures (bytes only), the CV and search
     CSVs, `training_run.json`, `model_training_report.md` and 6 lines of `evaluation_run.json`. The
-    scores it prints match exactly, and the same 11 files differ by the same amounts on both manual
-    runs, so the Linux build is consistent with itself. The job prints only `git diff --stat`, so the
+    scores it prints match exactly, and the same 11 files differ by the same amounts on all three manual
+    runs (271 lines in, 271 out), so the Linux build is consistent with itself. The job prints only `git diff --stat`, so the
     changed lines themselves have not been inspected; fit times and the model-file hashes are the
     likely cause, not confirmed.
   - CI actions: `actions/checkout@v7` and `actions/setup-python@v7` since `826d95d`; this removed the

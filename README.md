@@ -462,10 +462,11 @@ Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
   the packaged-model tests, because this job trains no model.
 - `full-pipeline`, weekly (Mondays 05:00 UTC) or started by hand: also trains,
   evaluates and packages the model, then runs the whole suite. Latest result
-  (2026-12-09): **434 passed, 0 skipped**, with the same selected models and
-  the same test scores as the committed reports. Its regenerated figures and
-  training CSVs are not byte-identical to the committed ones, which were built
-  on Windows; the scores match.
+  (2026-12-09, the third run): **434 passed, 0 skipped** in 9 minutes, with the
+  same selected models and the same test scores as the committed reports, as on
+  both earlier runs. Its regenerated figures and training CSVs are not
+  byte-identical to the committed ones, which were built on Windows, but they
+  differ in the same way on every run; the scores match.
 
 The suite has one file per module (data loading, validation, cleaning,
 preparation, leakage audit, preprocessing, EDA, training, evaluation,
