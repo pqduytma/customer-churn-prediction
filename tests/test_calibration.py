@@ -21,6 +21,8 @@ import src.models.predict as predict_module
 from src.config import DEFAULT_CONFIG_PATH, DECISION_THRESHOLD_EDGE, ConfigError, RiskBand, load_config
 from src.models.calibrate import (
     SIGMOID,
+    calibration_fit,
+    drift_reasons,
     TEST,
     TRAIN,
     UNCALIBRATED,
@@ -68,6 +70,8 @@ class TestCalibrationConfig:
         assert [b.name for b in settings.risk_bands] == ["Low", "Medium", "High", "Very high"]
         assert settings.risk_bands[2] == RiskBand("High", DECISION_THRESHOLD_EDGE)
         assert settings.risk_bands[0].start == 0.0
+        assert (settings.max_mean_gap, settings.slope_range) == (0.02, (0.8, 1.25))
+        assert (settings.min_customers, settings.min_churners) == (500, 50)
 
     @pytest.mark.parametrize(
         ("change", "message"),
@@ -86,6 +90,12 @@ class TestCalibrationConfig:
             (lambda c: c["risk_bands"][1].update({"from": DECISION_THRESHOLD_EDGE}), "at most one"),
             (lambda c: c["risk_bands"][1].update({"from": "high"}), "must be a probability"),
             (lambda c: c["risk_bands"][1].update(colour="red"), "must be {name"),
+            (lambda c: c["tolerance"].update(max_mean_gap=0), "max_mean_gap"),
+            (lambda c: c["tolerance"].update(max_mean_gap=True), "max_mean_gap"),
+            (lambda c: c["tolerance"].update(slope_range=[1.1, 1.3]), "slope_range"),
+            (lambda c: c["tolerance"].update(slope_range=[0.8]), "slope_range"),
+            (lambda c: c["recalibration"].update(min_churners=600), "min_customers >= min_churners"),
+            (lambda c: c["recalibration"].update(min_customers=5.5), "min_customers >= min_churners"),
         ],
     )
     def test_rejects_invalid_settings(self, tmp_path, change, message):
@@ -186,6 +196,44 @@ class TestCalibrationMetrics:
 # --------------------------------------------------------------------------- risk bands
 
 
+class TestDrift:
+    def _probabilities(self, n, seed, slope=1.0, offset=0.0):
+        """Outcomes drawn from p; the probabilities returned are p distorted by slope and offset."""
+        rng = np.random.default_rng(seed)
+        z = rng.normal(-1.0, 1.3, n)
+        y = (rng.uniform(size=n) < logistic(z)).astype(int)
+        return y, logistic(z / slope - offset)
+
+    def test_perfect_calibration_has_slope_one_and_no_gap(self, config):
+        y, p = self._probabilities(20000, 1)
+        fit = calibration_fit(y, p, 0.95)
+        assert fit["slope_ci"][0] < 1.0 < fit["slope_ci"][1]
+        assert abs(fit["intercept"]) < 0.05 and abs(fit["mean_gap"]) < 0.01
+        assert drift_reasons(fit, config.calibration) == []
+
+    def test_too_extreme_probabilities_have_a_slope_below_one(self, config):
+        y, p = self._probabilities(20000, 2, slope=0.6)       # log-odds stretched by 1/0.6
+        fit = calibration_fit(y, p, 0.95)
+        assert fit["slope"] == pytest.approx(0.6, abs=0.05)
+        assert any("too extreme" in reason for reason in drift_reasons(fit, config.calibration))
+
+    def test_a_clear_gap_is_flagged_in_the_right_direction(self, config):
+        y, p = self._probabilities(5000, 3, offset=-0.6)      # probabilities too high
+        assert "overstate" in drift_reasons(calibration_fit(y, p, 0.95), config.calibration)[0]
+        y, p = self._probabilities(5000, 3, offset=0.6)       # too low
+        assert "understate" in drift_reasons(calibration_fit(y, p, 0.95), config.calibration)[0]
+
+    def test_a_small_batch_cannot_trigger_a_refit_by_chance(self, config):
+        y, p = self._probabilities(60, 4, offset=-0.3)
+        fit = calibration_fit(y, p, 0.95)
+        assert abs(fit["mean_gap"]) > config.calibration.max_mean_gap       # large, but not clear
+        assert drift_reasons(fit, config.calibration) == []
+
+    def test_needs_both_outcomes(self):
+        with pytest.raises(CalibrationError, match="both churners and non-churners"):
+            calibration_fit(np.zeros(50, dtype=int), np.full(50, 0.2), 0.95)
+
+
 class TestRiskBands:
     CALIBRATOR = {"method": SIGMOID, "slope": 1.0, "intercept": -0.5}
 
@@ -227,11 +275,20 @@ def _fit_rf(config, X, y):
     return build_model_pipeline(spec, Candidate("random_forest", False, params), config).fit(X, y)
 
 
+def churn_batch(config, n_rows: int, seed: int, label_seed: int, shift: float = 0.0):
+    """Synthetic customers whose churn is drawn from a smooth probability (about 25% churn, ROC-AUC
+    around 0.75), so scores carry a real but imperfect signal, as in the real data. ``shift`` adds to the
+    churn log-odds for every customer: the churn rate changes, while churners and non-churners keep
+    looking the same (label shift)."""
+    X, y, ids = synthetic_training_frame(config.schema, n_rows=n_rows, seed=seed)
+    z = -0.5 + 1.8 * (X["Contract"] == "Month-to-month") - 0.05 * X["tenure"] + 0.01 * (X["MonthlyCharges"] - 70)
+    drawn = (np.random.default_rng(label_seed).uniform(size=n_rows) < logistic(z.to_numpy() + shift)).astype("int64")
+    return X, pd.Series(drawn, name=y.name), ids
+
+
 @pytest.fixture(scope="module")
 def synthetic_splits(config):
-    X, y, ids = synthetic_training_frame(config.schema, n_rows=900, seed=11)
-    noisy = (y.to_numpy() ^ (np.random.default_rng(5).uniform(size=len(y)) < 0.15)).astype("int64")
-    y = pd.Series(noisy, name=y.name)
+    X, y, ids = churn_batch(config, n_rows=900, seed=11, label_seed=5)
     train = (X.iloc[:600].reset_index(drop=True), y.iloc[:600].reset_index(drop=True),
              ids.iloc[:600].reset_index(drop=True))
     test = (X.iloc[600:].reset_index(drop=True), y.iloc[600:].reset_index(drop=True),
@@ -239,12 +296,11 @@ def synthetic_splits(config):
     return train, test
 
 
-@pytest.fixture
-def project(config, synthetic_splits, tmp_path):
+def make_project(config, train, root):
     """models/ and reports/metrics/ with a fitted RF and an evaluation record holding its real OOF metrics."""
-    (X, y, _), _ = synthetic_splits
-    local = replace(config, models_dir=tmp_path / "models", reports_dir=tmp_path / "reports",
-                    figures_dir=tmp_path / "reports" / "figures")
+    X, y, _ = train
+    local = replace(config, models_dir=root / "models", reports_dir=root / "reports",
+                    figures_dir=root / "reports" / "figures")
     local.models_dir.mkdir()
     (local.reports_dir / "metrics").mkdir(parents=True)
     pipeline = _fit_rf(config, X, y)
@@ -264,6 +320,11 @@ def project(config, synthetic_splits, tmp_path):
 
 
 @pytest.fixture
+def project(config, synthetic_splits, tmp_path):
+    return make_project(config, synthetic_splits[0], tmp_path)
+
+
+@pytest.fixture
 def run(project, synthetic_splits):
     train, test = synthetic_splits
     return run_calibration(project, train=train, test=test)
@@ -276,6 +337,24 @@ class TestRunCalibration:
         read = next(i for i, e in enumerate(events) if e.startswith("loaded test split"))
         assert fixed < read
         assert events[1] == "recomputed out-of-fold training scores; they reproduce the evaluation record"
+        refit = next(i for i, e in enumerate(events) if e.startswith("refit check (training only)"))
+        assert fixed < refit < read
+
+    def test_refit_check_uses_training_data_only_and_passes(self, project, synthetic_splits, run):
+        assert run.refit["passed"] and run.refit["reasons"] == []
+        assert run.refit["n"] == len(run.y_train) and len(run.refit["folds"]) == 5
+        assert all(f["fit_rows"] + f["check_rows"] == len(run.y_train) for f in run.refit["folds"])
+        train, (X_test, y_test, ids) = synthetic_splits
+        flipped = run_calibration(project, train=train, test=(X_test, 1 - y_test, ids))
+        np.testing.assert_array_equal(flipped.refit["probability"], run.refit["probability"])
+
+    def test_the_stage_stops_when_the_refit_check_fails(self, project, synthetic_splits, monkeypatch):
+        monkeypatch.setattr("src.models.calibrate.drift_reasons", lambda fit, settings: ["drifted"])
+        with pytest.raises(CalibrationError, match="does not fit a model refitted on more rows"):
+            run_calibration(project, train=synthetic_splits[0], test=synthetic_splits[1])
+
+    def test_calibrator_records_the_churn_rate_it_was_fitted_on(self, run):
+        assert run.calibrator["base_churn_rate"] == pytest.approx(run.y_train.mean())
 
     def test_test_labels_change_nothing_that_is_packaged(self, project, synthetic_splits, run):
         train, (X_test, y_test, ids) = synthetic_splits
@@ -333,6 +412,8 @@ class TestRunCalibration:
         assert record["model"]["name"] == "random_forest" and record["model"]["threshold"] == 0.5
         assert record["data"]["calibration"]["out_of_fold_check"]["reproduced"] is True
         assert record["data"]["report"]["rows"] == 300
+        assert record["refit_check"]["passed"] is True and "probability" not in record["refit_check"]
+        assert record["refit_check"]["tolerance"] == {"max_mean_gap": 0.02, "slope_range": [0.8, 1.25]}
         bands = pd.read_csv(paths["risk_bands"])
         assert set(bands["split"]) == {TRAIN, TEST}
         assert bands.groupby("split")["n"].sum().to_dict() == {TRAIN: 600, TEST: 300}
@@ -346,6 +427,8 @@ class TestRunCalibration:
         assert "**The test split was already used once, in Milestone 5.**" in text
         assert "![Reliability diagram](figures/calibration_reliability.png)" in text
         assert "0 disagreements" in text
+        assert "## 6. Does it carry over to the final model?" in text and "**Within tolerance**" in text
+        assert "scripts/monitor_calibration.py" in text and "## 9. Limitations" in text
         path = write_calibration_report(run, paths)
         assert path.name == "calibration_report.md" and path.read_text(encoding="utf-8") == text
 

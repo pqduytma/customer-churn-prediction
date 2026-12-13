@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-13, after adding calibration and risk bands (post-audit improvement 1, `0800886`; full-pipeline CI passed). Milestone 8 awaits approval.*
+*Last updated: 2026-12-13, after improvement 2 (refit check and calibration monitoring). Improvement 1 (calibration and risk bands) is `0800886`. Milestone 8 awaits approval.*
 
 ---
 
@@ -40,6 +40,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 7. Automated testing and documentation | approved | `c7269e8` | `docs/milestone_7_report.md`, `README.md` |
 | 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed (`35dea4c`), Low findings fixed (`e7e00a7`), L9 closed by owner decision (`1db719b`); awaiting approval | `35dea4c` | `docs/milestone_8_audit_report.md` |
 | After M8, improvement 1: calibration and risk bands | done; CI full-pipeline passed; not yet reviewed by the owner | `0800886` | `reports/calibration_report.md` |
+| After M8, improvement 2: calibration limitations (refit check, monitoring) | done; not yet run in CI or reviewed by the owner | the commit after `0c9a79b` | `reports/calibration_report.md` §6, §9 |
 
 Other commits:
 - `3e25d2f` added this file;
@@ -49,7 +50,7 @@ Other commits:
 - `7759e08` and `3e9b053` updated the cited hashes after the two history rewrites (§10, Housekeeping);
 - `826d95d` moved CI to `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
 
-Test suite after adding calibration (2026-12-13): **523 passed, 0 failed, 0 skipped** in 470 s locally, 96% line coverage of `src/`. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
+Test suite after improvement 2 (2026-12-13): **561 passed, 0 failed, 0 skipped** in 524 s locally, 97% line coverage of `src/`. After improvement 1: 523 passed, 96%. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
 On GitHub Actions (Ubuntu, Python 3.12, `requirements-lock.txt`), 2026-12-13, with calibration (`0800886`):
 - `tests` job, push run 49066354529: 519 passed, 4 skipped (the packaged-artifact tests), 96% coverage.
 - `full-pipeline` job, run by hand, 49077817772 (12 min): **523 passed, 0 skipped**, 96% coverage; same
@@ -187,7 +188,8 @@ Notebook 03 takes a few minutes because it runs cross-validation.
 configs/config.yaml            single source of truth: paths, URL + SHA-256, schema/roles, seed,
                                split, preprocessing, feature_engineering, training (grids, CV,
                                selection rule), evaluation (threshold policy, bootstrap, decision rule),
-                               calibration (method, comparisons, cross-fitting, bins, risk bands),
+                               calibration (method, comparisons, cross-fitting, bins, risk bands,
+                               drift tolerance, recalibration minimum),
                                inference (artifact name, model, threshold, reference rows)
 pyproject.toml                 package `src` (editable install); pytest settings and `integration` marker
 src/config.py                  load_config / get_config -> frozen ProjectConfig (validated)
@@ -208,8 +210,11 @@ src/models/persistence.py      M6/M8: build_model_bundle, save_model, model_meta
                                ProvenanceError, package_main
 src/models/calibrate.py        after M8: fit_sigmoid, cross_fitted_probabilities, calibration_metrics,
                                reliability_table, wilson_interval, resolve_risk_bands, risk_band_table,
-                               run_calibration, save_calibration_outputs, main
+                               calibration_fit, drift_reasons, refit_check, run_calibration,
+                               save_calibration_outputs, main
 src/models/calibration_report.py  render/write reports/calibration_report.md
+src/models/monitor.py          improvement 2: read_labels, check_calibration, recalibrate, adjust_to_churn_rate,
+                               rebase_risk_bands, CLI main (check / recalibrate / adjust)
 src/models/training_report.py  render/write reports/model_training_report.md
 src/models/evaluate.py         classification_metrics, threshold_curve, select_threshold, out_of_fold_probabilities,
                                bootstrap_metrics, decide, run_evaluation, plot_*, save_evaluation_outputs, main
@@ -218,10 +223,10 @@ src/models/predict.py          load_model (SHA-256 check, then unpickle), valida
                                apply_calibration, assign_risk_bands, predict, predict_one, CLI main;
                                errors InvalidInputError, ModelIntegrityError, ModelValidationError
 scripts/                       download_data, investigate_data, clean_data, prepare_data, train_models,
-                               evaluate_models, calibrate_model, package_model, predict (thin wrappers)
+                               evaluate_models, calibrate_model, package_model, predict, monitor_calibration (thin wrappers)
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
-tests/                         523 tests: one file per area + test_integration.py (end-to-end workflow);
+tests/                         561 tests: one file per area + test_integration.py (end-to-end workflow);
                                conftest builds a synthetic raw frame from the real schema
 reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
                                model_training_report.md, model_evaluation_report.md, calibration_report.md,
@@ -243,7 +248,7 @@ reports/metrics/               M4: search_<model>.csv, cv_fold_scores.csv, cv_su
                                risk_bands.csv, calibration_run.json
 ```
 
-Tests per file: `test_model_persistence` 251, `test_evaluation` 43, `test_calibration` 41, `test_training` 38, `test_preprocessing` 37,
+Tests per file: `test_model_persistence` 253, `test_calibration` 55, `test_evaluation` 43, `test_training` 38, `test_preprocessing` 37, `test_monitor` 22,
 `test_data_validation` 25, `test_load_data` 17, `test_clean_data` 16, `test_integration` 16, `test_prepare_data` 14,
 `test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5, `test_download_data` 4.
 
@@ -317,6 +322,8 @@ Tests per file: `test_model_persistence` 251, `test_evaluation` 43, `test_calibr
 | Probabilities stay uncalibrated (M6); **superseded after M8**: a separate sigmoid calibrator on top of the unchanged pipeline | the M6 objection was that calibrating would change the evaluated model. A strictly increasing map fitted on the out-of-fold training scores leaves the pipeline, the ranking and every prediction unchanged, so the objection no longer applies |
 | Calibration method = sigmoid (Platt on log-odds), fixed in the config before the test read; isotonic and the raw score only reported (after M8) | strictly increasing, so ROC-AUC/PR-AUC and decisions cannot move; 2 parameters leave very little room to overfit 5,634 rows. Isotonic had a slightly lower test ECE (0.014 vs 0.021) but ties cut test PR-AUC 0.650 -> 0.631 |
 | Risk band edge "High" = the decision threshold calibrated (0.289), decided on the raw score (after M8) | "High or Very high" equals `churn_prediction == 1` by construction, so the team never sees a flagged customer in a low band. Other edges (10%, 50%) are business choices in the config |
+| Calibration drift tolerance: gap ±0.02 and slope 0.8–1.25, flagged only when also statistically clear; one rule for the refit check and for monitoring (after M8, improvement 2) | the numbers are judgement calls, kept in the config; requiring a clear interval stops a small batch triggering a refit by chance |
+| Recalibration writes a new artifact and never overwrites the one it read; pipeline, threshold and decisions unchanged (improvement 2) | replacing the production model stays a deliberate, reviewable step |
 | Chart colours: Retained = blue `#257de0`, Churned = orange `#f47230`, used consistently; correlations use a blue–grey–red diverging scale | follows the dataviz reference palette; the colours never swap between charts |
 
 ## 7. Leakage audit (Milestone 3)
@@ -495,6 +502,29 @@ is_churn_risk = proba >= threshold
   - `tests/conftest.py` now forces matplotlib's `Agg` backend: the Tk backend intermittently failed on
     Windows when many figures were drawn in one session (seen once in the integration tests).
   - CI: the `full-pipeline` job now runs `calibrate_model.py` before packaging; run 49077817772 passed (see §2).
+- **After M8, improvement 2: the calibration limitations (2026-12-13).** The three
+  limitations were related (all ask whether the probabilities hold on customers the calibrator never
+  learned from). What was done about each:
+  - *Fold models vs final model* - **resolved on training data.** `refit_check` rebuilds the situation
+    one level down (calibrator from inner OOF scores, model refitted on the outer 80%, scored on the
+    outer 20%); the stage stops if it drifts beyond `calibration.tolerance`. Result: mean 26.64% vs
+    26.54% observed, slope 0.996 [0.935, 1.056], intercept -0.010, ECE 0.0075; the fold calibrators
+    agree (slope 1.099-1.119). Approximation: 64% -> 80% rows, not 80% -> 100%. Adds ~40 s to the stage.
+  - *Tied to the 26.5% churn rate* - **handled, cannot be removed** without future data.
+    `scripts/monitor_calibration.py` (`src/models/monitor.py`): `check` on labelled new customers (exit
+    0 OK / 3 refit / 2 error), `recalibrate` (refit on >= 500 customers / 50 churners, new artifact),
+    `adjust --churn-rate` (intercept + logit(new) - logit(base); exact under label shift only). The
+    calibrator now stores `base_churn_rate` (0.2654). Never run on real new customers: none exist.
+    Smoke test on the real model: `adjust --churn-rate 0.30` moves the High edge 0.289 -> 0.325, raises
+    every probability, changes no score or decision; writing over the source artifact is refused.
+  - *Test split read twice* - **cannot be undone**; it now carries less weight, since the refit
+    conclusion rests on training data and the monitoring check is how fresh data gets used.
+  - Calibrator, bands and every earlier calibration output byte-identical after the change; only
+    `calibration_run.json` (new `refit_check`, `base_churn_rate`) and the report changed.
+  - Test fixture change: the synthetic calibration data was ~6% signal plus 15% random label flips
+    (ROC-AUC 0.55), too weak for a fold-level calibrator (it fitted a negative slope). Labels are now
+    drawn from a smooth churn probability (ROC-AUC ~0.75). A monitoring test asserts only the level
+    after recalibration, because a slope estimated from ~240 churners is noisy (one batch gave 0.77).
 - **Housekeeping:**
   - **History rewritten twice, before the first push:** on 2026-12-08 the local path was removed
     from every commit (it was only ever in two lines of this file); on 2026-12-09 the author and

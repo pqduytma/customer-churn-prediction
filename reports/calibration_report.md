@@ -14,8 +14,9 @@ The model was trained with balanced class weights, which pushes its scores up. O
 2. recomputed out-of-fold training scores; they reproduce the evaluation record
 3. measured sigmoid, uncalibrated, isotonic by cross-fitting on the out-of-fold scores
 4. calibrator and risk bands fixed from training data
-5. loaded test split (second read, after Milestone 5; nothing below changes the calibrator or the bands)
-6. test calibration, reliability and risk bands computed
+5. refit check (training only): a calibrator from fold models fits a model refitted on more rows
+6. loaded test split (second read, after Milestone 5; nothing below changes the calibrator or the bands)
+7. test calibration, reliability and risk bands computed
 
 The out-of-fold scores are recomputed, not stored. They reproduce the evaluation record's out-of-fold confusion counts exactly and its ROC-AUC (0.846343) and PR-AUC (0.656911), so the calibrator was fitted on the very scores that chose the threshold. **The test split was already used once, in Milestone 5.** This second read comes after every choice is fixed, and nothing it shows feeds back.
 
@@ -80,7 +81,20 @@ Test set, packaged method, 10 equal-size bins (observed rate with its 95% Wilson
 
 In 10 of 10 test bins the mean predicted probability lies inside the 95% interval of the observed churn rate.
 
-## 6. Risk bands
+## 6. Does it carry over to the final model?
+
+The calibrator learns from fold models, each fitted on part of the training rows, but it is applied to the packaged model, fitted on all of them, whose scores could be sharper. This is checked on **training data only**, by rebuilding the same situation one level down. In each of 5 outer folds a calibrator is fitted on inner out-of-fold scores, applied to a model refitted on the whole outer training part, and scored on the outer held-out rows, which neither saw:
+
+| Measure | Result | Perfect | Tolerance (`calibration.tolerance`) |
+|---|---|---|---|
+| Mean predicted vs observed churn | 26.64% vs 26.54% [25.4%, 27.7%] | equal | gap within ±0.02 |
+| Calibration slope | 0.996 [0.935, 1.056] | 1 | 0.8 to 1.25 |
+| Calibration intercept | -0.010 | 0 | – |
+| ECE | 0.0075 | 0 | – |
+
+**Within tolerance**, so the stage went on: refitting on more rows does not change what the calibrated probabilities mean (the stage stops if it does). The calibrator is also stable across folds: slope 1.099 to 1.119, intercept -0.898 to -0.889. This one level down is an approximation (fold models on 64% of the rows, refitted on 80%; the packaged model goes from 80% to 100%), but it needs no test data, so this conclusion does not rest on the second read of the test split.
+
+## 7. Risk bands
 
 The bands are a business definition on the calibrated probability, set in `configs/config.yaml` (`calibration.risk_bands`) before the test split was read:
 
@@ -113,16 +127,16 @@ The bands are a business definition on the calibrated probability, set in `confi
 
 `High` and the bands above it contain exactly the customers the threshold flags: 568 customers on the test set, 568 flagged, 0 disagreements (training: 0). That edge is decided on the score itself, so rounding can never split the two.
 
-## 7. How to use it
+## 8. How to use it
 
 - **Rank and decide** with `churn_score` or `churn_prediction`, exactly as before.
 - **Size the problem** with `churn_probability`: its sum over a group is the expected number of churners in that group, which the raw score overstates.
 - **Plan the outreach** with `risk_band`: the top band is where an offer is most likely to be needed, the bottom band where it is almost never needed. The band rates above are what to expect on similar customers.
 - `predict(..., threshold=t)` changes `churn_prediction` only; the bands keep the packaged threshold.
+- **Keep it calibrated** with `scripts/monitor_calibration.py`. Once outcomes are known for newly scored customers, `check --input labelled.csv` measures their calibration with the tolerance above (exit code 3 when a refit is needed); `recalibrate` refits the two parameters on them; `adjust --churn-rate r` shifts the calibrator to a new churn rate when no labels exist yet. Both write a new artifact: the pipeline, the threshold and every `churn_prediction` stay the same.
 
-## 8. Limitations
+## 9. Limitations
 
-- **Second read of the test split.** No choice depends on it, but its numbers are no longer a first-look estimate in the strict sense. Fresh data is the real check.
-- **Fitted on out-of-fold scores, applied to the final model.** The calibrator learns from five fold models, each fitted on 80% of the training rows; the packaged model is fitted on all of them, so its scores can be slightly sharper. The test rows above (mean predicted churn 26.9% against an observed 26.5%) measure how much that matters.
-- **Tied to this churn rate.** Probabilities are calibrated to a population where 26.5% churn. If the churn rate or the customer mix changes, recalibrate on recent labelled customers (cheap: two parameters), even if the ranking still holds.
+- **Second read of the test split.** It cannot be undone: no choice depends on it, but its numbers are no longer a first-look estimate in the strict sense. Section 6 supports the fold-to-final conclusion with training data alone, and the monitoring check is how fresh data becomes the real test. No fresh labelled customers exist for this dataset, so that check has not been run on real new data.
+- **Tied to this churn rate.** Probabilities are calibrated to a population where 26.5% churn. This cannot be tested without future customers; it is handled, not removed: the monitoring check detects drift, `recalibrate` fixes it from labelled customers, and `adjust` covers a known change in the churn rate alone. `adjust` assumes churners and non-churners still look the same; a change in who the customers are needs labels.
 - **Band edges are a business choice,** not something the data chose. Changing them needs no retraining: edit `calibration.risk_bands`, re-run the calibration and re-package.

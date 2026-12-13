@@ -178,7 +178,8 @@ src/                       the package (import as `src.…`)
   models/training_report.py  writes reports/model_training_report.md
   models/evaluate.py       out-of-fold thresholds, one test-set evaluation, bootstrap, figures
   models/evaluation_report.py  writes reports/model_evaluation_report.md
-  models/calibrate.py      out-of-fold calibrator and risk bands, one reporting pass on the test split
+  models/calibrate.py      out-of-fold calibrator and risk bands, refit check, one reporting pass on the test split
+  models/monitor.py        calibration check, recalibration and churn-rate adjustment for new customers
   models/calibration_report.py  writes reports/calibration_report.md
   models/predict.py        load + verify + validate the artifact, input checks, predict, CLI
 scripts/                   one command per step (thin wrappers, see sections 7-11)
@@ -340,12 +341,52 @@ onto a probability scale and groups customers into risk bands:
    Medium up to the decision threshold (0.50 on the score = 28.9% calibrated),
    High up to 50%, Very high above. High and Very high are therefore exactly
    the customers the model flags.
-4. Only then does it read the test split, a second time after Milestone 5, to
+4. **Refit check, on training data only.** The calibrator learns from fold
+   models but is applied to a model refitted on all rows. The step rebuilds
+   that one level down (calibrator from inner folds, model refitted on the
+   outer training part, scored on the outer held-out rows) and stops if the
+   probabilities drift beyond `calibration.tolerance`. Result: mean 26.64%
+   predicted vs 26.54% observed, calibration slope 0.996 [0.935, 1.056].
+5. Only then does it read the test split, a second time after Milestone 5, to
    **report** how the fixed calibrator and bands hold. Nothing feeds back.
 
 Outputs: [`reports/calibration_report.md`](reports/calibration_report.md),
 `reports/metrics/calibration_run.json`, `calibration_comparison.csv`,
 `calibration_reliability.csv`, `risk_bands.csv`, and two figures.
+
+### Keeping the probabilities calibrated
+
+The probabilities are calibrated to a population where 26.5% churn. Once the
+outcome of newly scored customers is known (a CSV with the raw columns and
+`Churn`):
+
+```powershell
+python scripts/monitor_calibration.py check --input labelled.csv
+```
+
+```powershell
+python scripts/monitor_calibration.py recalibrate --input labelled.csv --output models/churn_model_recalibrated.joblib
+```
+
+```powershell
+python scripts/monitor_calibration.py adjust --churn-rate 0.30 --output models/churn_model_adjusted.joblib
+```
+
+- `check` reports mean predicted vs observed churn, the calibration slope and
+  the churn rate per band. It flags drift only when it exceeds
+  `calibration.tolerance` (gap ±0.02, slope 0.8–1.25) **and** is statistically
+  clear, so a small batch cannot trigger a refit by chance. Exit code 0 = OK,
+  3 = refit needed, 2 = error, for a scheduled job.
+- `recalibrate` refits the two parameters on those customers (at least 500
+  customers and 50 churners) and reports before/after, cross-fitted.
+- `adjust` shifts the calibrator when only the new churn rate is known: the
+  log-odds move by the change in the churn rate's log-odds. This is exact if
+  only the churn rate changed; a change in who the customers are needs labels
+  and `recalibrate`.
+
+Both write a **new** artifact (never the one they read); the pipeline, the
+threshold, `churn_score` and every `churn_prediction` are unchanged. The
+monitoring has not been run on real new customers: this dataset has none.
 
 ## 10. Model persistence
 
@@ -509,7 +550,7 @@ pytest --cov=src --cov-report=term-missing
 pytest -m integration
 ```
 
-**Latest local result (2026-12-13, after adding calibration and risk bands):** **523 passed, 0 failed, 0 skipped** in 470 s, with **96% line coverage** of `src/` (16 of them are the integration tests). After the Milestone 8 fixes it was 434 passed in 249 s.
+**Latest local result (2026-12-13, after the refit check and calibration monitoring):** **561 passed, 0 failed, 0 skipped** in 524 s, with **97% line coverage** of `src/` (16 of them are the integration tests). With calibration alone it was 523 passed; after the Milestone 8 fixes, 434 passed in 249 s. The CI results below predate the monitoring.
 
 **Continuous integration** ([`.github/workflows/tests.yml`](.github/workflows/tests.yml), Ubuntu,
 Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
@@ -605,10 +646,13 @@ Not committed:
   be validated on a later period, and performance on another customer base is
   unknown.
 - **Calibration is tied to this churn rate.** `churn_probability` is
-  calibrated to a population where 26.5% churn; if that rate or the customer
-  mix changes, recalibrate on recent customers (two parameters). The test split
-  has now been read twice (evaluation, then calibration report), although no
-  choice depends on the second read.
+  calibrated to a population where 26.5% churn. This cannot be tested without
+  future customers; `scripts/monitor_calibration.py` detects the drift and
+  refits or adjusts the calibrator, but has not been run on real new data.
+- **The test split has been read twice** (evaluation, then the calibration
+  report). No choice depends on the second read, and the one conclusion that
+  leaned on it, that a calibrator fitted on fold models suits the final model,
+  is now checked on training data alone.
 - **Weak model preference.** RF and LR are practically equivalent (§12).
 - **Moderate precision.** About half of the flagged customers do not churn.
   That is acceptable only if a retention offer is cheap compared with a lost
@@ -629,5 +673,6 @@ Not committed:
   retention team.
 - Subgroup (fairness) evaluation by gender, senior status and contract.
 - Serve `predict()` behind a small API (e.g. FastAPI) with input-schema
-  validation, and monitor input drift and unseen-category rates.
+  validation, and monitor input drift and unseen-category rates; schedule
+  `monitor_calibration.py check` once outcomes arrive.
 - Use a non-pickle model format (skops or ONNX) and track experiments (MLflow).

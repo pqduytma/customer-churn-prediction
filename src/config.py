@@ -143,6 +143,10 @@ class CalibrationConfig:
     cv: CVConfig
     reliability_bins: int
     risk_bands: tuple[RiskBand, ...]
+    max_mean_gap: float
+    slope_range: tuple[float, float]
+    min_customers: int
+    min_churners: int
 
 
 VALID_INFERENCE_THRESHOLDS = frozenset({"selected", "recall_target", "default_0.5"})
@@ -413,8 +417,24 @@ def _parse_calibration(section: dict[str, Any]) -> CalibrationConfig:
     bins = _require(section, "reliability_bins", where)
     if isinstance(bins, bool) or not isinstance(bins, int) or not 2 <= bins <= 50:
         raise ConfigError("calibration.reliability_bins must be an integer from 2 to 50")
+    tolerance = _require(section, "tolerance", where)
+    gap = tolerance.get("max_mean_gap") if isinstance(tolerance, dict) else None
+    if isinstance(gap, bool) or not isinstance(gap, int | float) or not 0.0 < gap < 0.5:
+        raise ConfigError("calibration.tolerance.max_mean_gap must be a number strictly between 0 and 0.5")
+    slope = tolerance.get("slope_range")
+    if (not isinstance(slope, list) or len(slope) != 2
+            or any(isinstance(s, bool) or not isinstance(s, int | float) for s in slope)
+            or not 0.0 < slope[0] < 1.0 < slope[1]):
+        raise ConfigError("calibration.tolerance.slope_range must be [low, high] with 0 < low < 1 < high")
+    recalibration = _require(section, "recalibration", where)
+    sizes = [recalibration.get(k) if isinstance(recalibration, dict) else None
+             for k in ("min_customers", "min_churners")]
+    if any(isinstance(s, bool) or not isinstance(s, int) or s < 10 for s in sizes) or sizes[1] > sizes[0]:
+        raise ConfigError("calibration.recalibration needs integers min_customers >= min_churners >= 10")
     return CalibrationConfig(method=method, compare_methods=compare, cv=cv, reliability_bins=bins,
-                             risk_bands=_parse_risk_bands(_require(section, "risk_bands", where)))
+                             risk_bands=_parse_risk_bands(_require(section, "risk_bands", where)),
+                             max_mean_gap=float(gap), slope_range=(float(slope[0]), float(slope[1])),
+                             min_customers=sizes[0], min_churners=sizes[1])
 
 
 def _parse_sha256(value: Any) -> str:

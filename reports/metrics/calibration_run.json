@@ -5,6 +5,7 @@
     "recomputed out-of-fold training scores; they reproduce the evaluation record",
     "measured sigmoid, uncalibrated, isotonic by cross-fitting on the out-of-fold scores",
     "calibrator and risk bands fixed from training data",
+    "refit check (training only): a calibrator from fold models fits a model refitted on more rows",
     "loaded test split (second read, after Milestone 5; nothing below changes the calibrator or the bands)",
     "test calibration, reliability and risk bands computed"
   ],
@@ -59,6 +60,7 @@
     "slope": 1.1060910858845734,
     "intercept": -0.9003477454448747,
     "clip_epsilon": 1e-06,
+    "base_churn_rate": 0.2653532126375577,
     "fitted_on": "out-of-fold scores of the training split (5,634 rows, stratified 5-fold, seed 42)"
   },
   "risk_bands": [
@@ -83,6 +85,82 @@
       "edge": "fixed"
     }
   ],
+  "refit_check": {
+    "description": "training data only: in each outer fold, a calibrator fitted on inner out-of-fold scores, applied to a model refitted on the outer training part, scored on the outer held-out rows",
+    "tolerance": {
+      "max_mean_gap": 0.02,
+      "slope_range": [
+        0.8,
+        1.25
+      ]
+    },
+    "n": 5634,
+    "churners": 1495,
+    "observed_rate": 0.2653532126375577,
+    "observed_ci": [
+      0.25398692687826496,
+      0.2770392611917586
+    ],
+    "mean_predicted": 0.26641156177773573,
+    "mean_gap": 0.0010583491401780498,
+    "slope": 0.9955193583547374,
+    "slope_ci": [
+      0.9354379954157755,
+      1.0556007212936993
+    ],
+    "intercept": -0.01041896088653391,
+    "ece": 0.007498831871199388,
+    "brier": 0.13479996176350226,
+    "folds": [
+      {
+        "fold": 0,
+        "fit_rows": 4507,
+        "check_rows": 1127,
+        "slope": 1.109641817772818,
+        "intercept": -0.8921300917142583,
+        "mean_fold_model_score": 0.39798053507337017,
+        "mean_refit_score": 0.3955741161139916
+      },
+      {
+        "fold": 1,
+        "fit_rows": 4507,
+        "check_rows": 1127,
+        "slope": 1.1190594982634319,
+        "intercept": -0.8975900837393462,
+        "mean_fold_model_score": 0.3973722835523394,
+        "mean_refit_score": 0.39585350895633403
+      },
+      {
+        "fold": 2,
+        "fit_rows": 4507,
+        "check_rows": 1127,
+        "slope": 1.1116605198846843,
+        "intercept": -0.8975349727360096,
+        "mean_fold_model_score": 0.3981424022494567,
+        "mean_refit_score": 0.4035870833411123
+      },
+      {
+        "fold": 3,
+        "fit_rows": 4507,
+        "check_rows": 1127,
+        "slope": 1.1145178840488315,
+        "intercept": -0.8926969743494443,
+        "mean_fold_model_score": 0.39951736431337215,
+        "mean_refit_score": 0.40812038681736845
+      },
+      {
+        "fold": 4,
+        "fit_rows": 4508,
+        "check_rows": 1126,
+        "slope": 1.0988349890325813,
+        "intercept": -0.8893564787386778,
+        "mean_fold_model_score": 0.3987158237421962,
+        "mean_refit_score": 0.3922839671030223
+      }
+    ],
+    "reasons": [],
+    "passed": true
+  },
   "methods": [
     {
       "split": "train_cross_fitted",

@@ -360,6 +360,7 @@ class TestValidateModel:
             (lambda b: {**b, "calibration": {**b["calibration"], "slope": -1.0}}, "slope > 0"),
             (lambda b: {**b, "calibration": {**b["calibration"], "intercept": float("nan")}}, "finite intercept"),
             (lambda b: {**b, "calibration": {**b["calibration"], "clip_epsilon": 0.7}}, "clip_epsilon"),
+            (lambda b: {**b, "calibration": {**b["calibration"], "base_churn_rate": 1.0}}, "base_churn_rate"),
             (lambda b: {**b, "risk_bands": b["risk_bands"][:1]}, "at least two bands"),
             (lambda b: {**b, "risk_bands": b["risk_bands"][::-1]}, "strictly increasing"),
             (lambda b: {**b, "risk_bands": [{**r, "name": "Same"} for r in b["risk_bands"]]}, "unique"),

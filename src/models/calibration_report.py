@@ -164,9 +164,44 @@ def render_calibration_report(run: CalibrationRun, paths: Mapping[str, Path]) ->
     lines += ["", f"In {inside} of {len(test_bins)} test bins the mean predicted probability lies inside the "
                   f"{confidence} interval of the observed churn rate."]
 
+    refit = run.refit
+    slopes = [f["slope"] for f in refit["folds"]]
+    intercepts = [f["intercept"] for f in refit["folds"]]
+    folds = len(refit["folds"])
+    lines += [
+        "", "## 6. Does it carry over to the final model?", "",
+        "The calibrator learns from fold models, each fitted on part of the training rows, but it is applied to "
+        "the packaged model, fitted on all of them, whose scores could be sharper. This is checked on **training "
+        f"data only**, by rebuilding the same situation one level down. In each of {folds} outer folds a "
+        "calibrator is fitted on inner out-of-fold scores, applied to a model refitted on the whole outer "
+        "training part, and scored on the outer held-out rows, which neither saw:", "",
+    ]
+    low, high = refit["observed_ci"]
+    slope_low, slope_high = refit["slope_ci"]
+    gap_limit = settings.max_mean_gap
+    lines += _table(["Measure", "Result", "Perfect", "Tolerance (`calibration.tolerance`)"], [
+        ["Mean predicted vs observed churn", f"{_pct(refit['mean_predicted'], 2)} vs {_pct(refit['observed_rate'], 2)} "
+         f"[{_pct(low)}, {_pct(high)}]", "equal", f"gap within ±{gap_limit:.2f}"],
+        ["Calibration slope", f"{refit['slope']:.3f} [{slope_low:.3f}, {slope_high:.3f}]", "1",
+         f"{settings.slope_range[0]:g} to {settings.slope_range[1]:g}"],
+        ["Calibration intercept", f"{refit['intercept']:+.3f}", "0", "–"],
+        ["ECE", f"{refit['ece']:.4f}", "0", "–"],
+    ])
+    verdict = ("**Within tolerance**, so the stage went on" if refit["passed"]
+               else "**Outside tolerance**")
+    lines += [
+        "",
+        f"{verdict}: refitting on more rows does not change what the calibrated probabilities mean (the stage "
+        "stops if it does). The calibrator is also stable across folds: slope "
+        f"{min(slopes):.3f} to {max(slopes):.3f}, intercept {min(intercepts):.3f} to {max(intercepts):.3f}. "
+        "This one level down is an approximation (fold models on 64% of the rows, refitted on 80%; the "
+        "packaged model goes from 80% to 100%), but it needs no test data, so this conclusion does not rest "
+        "on the second read of the test split.",
+    ]
+
     band_header = ["Band", "Customers", "Share", "Churners", "Share of all churners",
                    f"Churn rate [{confidence} interval]", "Mean predicted"]
-    lines += ["", "## 6. Risk bands", "",
+    lines += ["", "## 7. Risk bands", "",
               "The bands are a business definition on the calibrated probability, set in "
               "`configs/config.yaml` (`calibration.risk_bands`) before the test split was read:", ""]
     definition = []
@@ -187,7 +222,7 @@ def render_calibration_report(run: CalibrationRun, paths: Mapping[str, Path]) ->
                   "That edge is decided on the score itself, so rounding can never split the two.", ""]
 
     lines += [
-        "## 7. How to use it",
+        "## 8. How to use it",
         "",
         "- **Rank and decide** with `churn_score` or `churn_prediction`, exactly as before.",
         "- **Size the problem** with `churn_probability`: its sum over a group is the expected number of "
@@ -196,19 +231,24 @@ def render_calibration_report(run: CalibrationRun, paths: Mapping[str, Path]) ->
         "the bottom band where it is almost never needed. The band rates above are what to expect on similar "
         "customers.",
         "- `predict(..., threshold=t)` changes `churn_prediction` only; the bands keep the packaged threshold.",
+        "- **Keep it calibrated** with `scripts/monitor_calibration.py`. Once outcomes are known for newly "
+        "scored customers, `check --input labelled.csv` measures their calibration with the tolerance above "
+        "(exit code 3 when a refit is needed); `recalibrate` refits the two parameters on them; `adjust "
+        "--churn-rate r` shifts the calibrator to a new churn rate when no labels exist yet. Both write a new "
+        "artifact: the pipeline, the threshold and every `churn_prediction` stay the same.",
         "",
-        "## 8. Limitations",
+        "## 9. Limitations",
         "",
-        "- **Second read of the test split.** No choice depends on it, but its numbers are no longer a "
-        "first-look estimate in the strict sense. Fresh data is the real check.",
-        "- **Fitted on out-of-fold scores, applied to the final model.** The calibrator learns from five "
-        "fold models, each fitted on 80% of the training rows; the packaged model is fitted on all of them, "
-        f"so its scores can be slightly sharper. The test rows above (mean predicted churn "
-        f"{_pct(_metric(run, TEST, packaged, 'mean_predicted'))} against an observed "
-        f"{_pct(_metric(run, TEST, packaged, 'observed_rate'))}) measure how much that matters.",
+        "- **Second read of the test split.** It cannot be undone: no choice depends on it, but its numbers "
+        "are no longer a first-look estimate in the strict sense. Section 6 supports the fold-to-final "
+        "conclusion with training data alone, and the monitoring check is how fresh data becomes the real "
+        "test. No fresh labelled customers exist for this dataset, so that check has not been run on real "
+        "new data.",
         "- **Tied to this churn rate.** Probabilities are calibrated to a population where "
-        f"{_pct(observed)} churn. If the churn rate or the customer mix changes, recalibrate on recent "
-        "labelled customers (cheap: two parameters), even if the ranking still holds.",
+        f"{_pct(observed)} churn. This cannot be tested without future customers; it is handled, not removed: "
+        "the monitoring check detects drift, `recalibrate` fixes it from labelled customers, and `adjust` "
+        "covers a known change in the churn rate alone. `adjust` assumes churners and non-churners still look "
+        "the same; a change in who the customers are needs labels.",
         "- **Band edges are a business choice,** not something the data chose. Changing them needs no "
         "retraining: edit `calibration.risk_bands`, re-run the calibration and re-package.",
         "",

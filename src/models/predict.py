@@ -268,6 +268,9 @@ def _calibration_problems(bundle: Mapping[str, Any]) -> list[str]:
     epsilon = calibration.get("clip_epsilon", CALIBRATION_EPSILON)
     if not _is_finite_number(epsilon) or not 0.0 < float(epsilon) < 0.5:
         return ["calibration.clip_epsilon must be a number strictly between 0 and 0.5"]
+    base_rate = calibration.get("base_churn_rate")
+    if base_rate is not None and (not _is_finite_number(base_rate) or not 0.0 < float(base_rate) < 1.0):
+        return ["calibration.base_churn_rate must be a churn rate strictly between 0 and 1"]
 
     bands = bundle["risk_bands"]
     if not isinstance(bands, list | tuple) or len(bands) < 2 or not all(isinstance(b, Mapping) for b in bands):

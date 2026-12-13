@@ -17,7 +17,13 @@ retention team. The order of operations is the leakage guarantee:
 4. Fit the packaged method (``calibration.method``, a sigmoid of the score's
    log-odds) on all out-of-fold scores, and resolve the risk bands: the band
    that starts at the ``decision_threshold`` starts at the calibrated threshold.
-5. **Everything is now fixed.** Only then read the test split, once, to report
+5. **Refit check, training data only.** The calibrator learns from fold models
+   but is applied to a model refitted on all rows. The same situation is
+   rebuilt one level down: inside each outer fold, a calibrator is fitted on
+   inner out-of-fold scores and applied to a model refitted on the whole outer
+   training part, then scored on the outer held-out rows. The stage stops if
+   those probabilities drift beyond ``calibration.tolerance``.
+6. **Everything is now fixed.** Only then read the test split, once, to report
    how well the fixed calibrator and bands hold on customers no step has seen.
 
 The test split was already used once, in Milestone 5. This second read changes
@@ -46,6 +52,7 @@ import sklearn
 from matplotlib.figure import Figure
 from scipy.stats import norm
 from sklearn.isotonic import IsotonicRegression
+from sklearn.base import clone
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, log_loss, roc_auc_score
 from sklearn.pipeline import Pipeline
@@ -94,7 +101,9 @@ def fit_sigmoid(score: Sequence[float] | np.ndarray, y: Sequence[int] | np.ndarr
     slope, intercept = float(model.coef_[0, 0]), float(model.intercept_[0])
     if not slope > 0:
         raise CalibrationError(f"the sigmoid slope is {slope:.4f}: a higher score does not mean more churn")
-    return {"method": SIGMOID, "slope": slope, "intercept": intercept, "clip_epsilon": CALIBRATION_EPSILON}
+    # base_churn_rate: the churn rate of the customers it was fitted on, needed to adjust it to a new rate.
+    return {"method": SIGMOID, "slope": slope, "intercept": intercept, "clip_epsilon": CALIBRATION_EPSILON,
+            "base_churn_rate": float(np.mean(y))}
 
 
 def fit_method(method: str, score: np.ndarray, y: np.ndarray) -> Any:
@@ -181,6 +190,92 @@ def calibration_metrics(y: np.ndarray, probability: np.ndarray, n_bins: int, con
     }
 
 
+# --------------------------------------------------------------------------- drift
+
+
+def calibration_fit(y: Sequence[int] | np.ndarray, probability: Sequence[float] | np.ndarray,
+                    confidence: float) -> dict[str, Any]:
+    """How well probabilities match outcomes: mean gap, and the calibration slope with its interval.
+
+    The slope and intercept come from a logistic regression of the outcome on the
+    log-odds of the probability: perfect calibration is slope 1, intercept 0. A
+    slope below 1 means the probabilities are too extreme, above 1 too timid.
+    """
+    y = np.asarray(y).astype(int)
+    p = np.asarray(probability, dtype=float)
+    churners = int(y.sum())
+    if len(y) == 0 or churners in (0, len(y)):
+        raise CalibrationError("measuring calibration needs both churners and non-churners")
+    x = score_log_odds(p)
+    model = LogisticRegression(penalty=None, solver="lbfgs", max_iter=1000).fit(x.reshape(-1, 1), y)
+    slope, intercept = float(model.coef_[0, 0]), float(model.intercept_[0])
+    fitted = model.predict_proba(x.reshape(-1, 1))[:, 1]
+    design = np.column_stack([np.ones_like(x), x])
+    information = design.T @ (design * (fitted * (1.0 - fitted))[:, None])
+    slope_se = float(np.sqrt(np.linalg.inv(information)[1, 1]))
+    z = float(norm.ppf(0.5 + confidence / 2.0))
+    low, high = wilson_interval(churners, len(y), confidence)
+    return {
+        "n": int(len(y)), "churners": churners, "observed_rate": churners / len(y), "observed_ci": [low, high],
+        "mean_predicted": float(p.mean()), "mean_gap": float(p.mean()) - churners / len(y),
+        "slope": slope, "slope_ci": [slope - z * slope_se, slope + z * slope_se], "intercept": intercept,
+    }
+
+
+def drift_reasons(fit: Mapping[str, Any], settings: CalibrationConfig) -> list[str]:
+    """Why the probabilities need refitting; empty when they are within ``calibration.tolerance``.
+
+    Drift counts only when it is larger than the tolerance AND clear at the
+    confidence level, so a small batch cannot trigger a recalibration by chance.
+    """
+    reasons = []
+    low, high = fit["observed_ci"]
+    if abs(fit["mean_gap"]) > settings.max_mean_gap and not low <= fit["mean_predicted"] <= high:
+        direction = "overstate" if fit["mean_gap"] > 0 else "understate"
+        reasons.append(
+            f"the probabilities {direction} churn: mean predicted {fit['mean_predicted']:.1%}, observed "
+            f"{fit['observed_rate']:.1%} [{low:.1%}, {high:.1%}] (tolerance {settings.max_mean_gap:.2f})"
+        )
+    slope_low, slope_high = settings.slope_range
+    ci_low, ci_high = fit["slope_ci"]
+    if not slope_low <= fit["slope"] <= slope_high and not ci_low <= 1.0 <= ci_high:
+        shape = "too extreme" if fit["slope"] < 1 else "too timid"
+        reasons.append(
+            f"the probabilities are {shape}: calibration slope {fit['slope']:.2f} [{ci_low:.2f}, {ci_high:.2f}], "
+            f"outside {slope_low:g}-{slope_high:g}"
+        )
+    return reasons
+
+
+def refit_check(pipeline: Pipeline, X: pd.DataFrame, y: pd.Series, config: ProjectConfig) -> dict[str, Any]:
+    """Does a calibrator fitted on fold models' scores fit a model refitted on more rows? Training data only.
+
+    The packaged situation, one level down: in each outer fold a calibrator is
+    fitted on inner out-of-fold scores (fold models on 64% of the rows), applied
+    to a model refitted on the whole outer training part (80%), and scored on
+    the outer held-out rows (20%), which neither saw.
+    """
+    confidence = config.evaluation.bootstrap_confidence
+    y_all = y.to_numpy()
+    cv = make_cv(config.evaluation.oof_cv, config.random_seed)
+    probability = np.empty(len(y_all), dtype=float)
+    folds = []
+    for fold, (fit_rows, check_rows) in enumerate(cv.split(X, y_all)):
+        X_fit, y_fit = X.iloc[fit_rows], y.iloc[fit_rows]
+        inner = out_of_fold_probabilities(pipeline, X_fit, y_fit, config)
+        calibrator = fit_sigmoid(inner, y_fit.to_numpy())
+        score = clone(pipeline).fit(X_fit, y_fit).predict_proba(X.iloc[check_rows])[:, 1]
+        probability[check_rows] = apply_calibration(calibrator, score)
+        folds.append({"fold": fold, "fit_rows": int(len(fit_rows)), "check_rows": int(len(check_rows)),
+                      "slope": calibrator["slope"], "intercept": calibrator["intercept"],
+                      "mean_fold_model_score": float(inner.mean()), "mean_refit_score": float(score.mean())})
+    fit = calibration_fit(y_all, probability, confidence)
+    metrics = calibration_metrics(y_all, probability, config.calibration.reliability_bins, confidence)
+    reasons = drift_reasons(fit, config.calibration)
+    return {**fit, "ece": metrics["ece"], "brier": metrics["brier"], "folds": folds,
+            "reasons": reasons, "passed": not reasons, "probability": probability}
+
+
 # --------------------------------------------------------------------------- risk bands
 
 
@@ -255,6 +350,7 @@ class CalibrationRun:
     bands: pd.DataFrame            # split, band, ...
     consistency: dict[str, dict[str, int]]
     oof_check: dict[str, Any]
+    refit: dict[str, Any]          # refit_check result (training data only)
     y_train: np.ndarray
     train_score: np.ndarray        # out-of-fold scores
     train_probability: dict[str, np.ndarray]   # method -> cross-fitted probability
@@ -333,6 +429,11 @@ def run_calibration(
     risk_bands = resolve_risk_bands(settings.risk_bands, calibrator, evaluated.threshold)
     comparison_fits = {m: fit_method(m, train_score, y_train) for m in settings.compare_methods}
     events.append("calibrator and risk bands fixed from training data")
+    refit = refit_check(pipeline, X_train, y_series, config)
+    if not refit["passed"]:
+        raise CalibrationError("a calibrator fitted on fold models does not fit a model refitted on more rows "
+                               "(training data only): " + "; ".join(refit["reasons"]))
+    events.append("refit check (training only): a calibrator from fold models fits a model refitted on more rows")
 
     # 4. The test split: read only now, and only reported.
     X_test, y_test_series, test_ids = test if test is not None else load_split("test", config, final_evaluation=True)
@@ -368,7 +469,7 @@ def run_calibration(
         methods=pd.DataFrame(method_rows),
         reliability=reliability[first + [c for c in reliability.columns if c not in first]],
         bands=bands[["split"] + [c for c in bands.columns if c != "split"]],
-        consistency=consistency, oof_check=oof_check,
+        consistency=consistency, oof_check=oof_check, refit=refit,
         y_train=y_train, train_score=train_score, train_probability=train_probability,
         y_test=y_test, test_score=test_score, test_probability=test_probability,
         train_ids_sha256=ids_fingerprint(train_ids), test_ids_sha256=ids_fingerprint(test_ids),
@@ -482,6 +583,14 @@ def calibration_record(run: CalibrationRun) -> dict[str, Any]:
         },
         "calibrator": run.calibrator,
         "risk_bands": run.risk_bands,
+        "refit_check": {
+            "description": ("training data only: in each outer fold, a calibrator fitted on inner out-of-fold "
+                            "scores, applied to a model refitted on the outer training part, scored on the "
+                            "outer held-out rows"),
+            "tolerance": {"max_mean_gap": config.calibration.max_mean_gap,
+                          "slope_range": list(config.calibration.slope_range)},
+            **{k: v for k, v in run.refit.items() if k != "probability"},
+        },
         "methods": run.methods.to_dict("records"),
         "risk_band_tables": run.bands.to_dict("records"),
         "band_threshold_consistency": run.consistency,

@@ -215,6 +215,20 @@ calibration:
     - {name: Medium, from: 0.10}
     - {name: High, from: decision_threshold}
     - {name: Very high, from: 0.50}
+  # How far calibrated probabilities may drift before they need refitting. Used
+  # twice, with the same numbers: by the refit check in this stage (training data
+  # only: a calibrator fitted on fold models, applied to a model refitted on more
+  # rows) and by scripts/monitor_calibration.py on newly labelled customers.
+  # Drift is flagged only when it is both larger than this AND statistically clear
+  # (the 95% interval excludes perfect calibration), so a small batch cannot
+  # trigger it by chance. These are judgement calls, not learned values.
+  tolerance:
+    max_mean_gap: 0.02         # |mean predicted probability - observed churn rate|
+    slope_range: [0.8, 1.25]   # calibration slope (1 = perfect; < 1 = too extreme)
+  # Refitting the calibrator on new labelled customers needs at least this much data.
+  recalibration:
+    min_customers: 500
+    min_churners: 50
 
 inference:
   # Milestone 6: the deployable model (src/models/train.py packages it,
