@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-13, after improvement 3 (testing priority 1). Improvement 2 (refit check and calibration monitoring) is `4cd29e1`. Improvement 1 (calibration and risk bands) is `0800886`. Milestone 8 awaits approval.*
+*Last updated: 2026-12-14, after improvement 3 (testing priority 1, `5cb8d75`; full-pipeline CI and quality gate passed). Improvement 2 (refit check and calibration monitoring) is `4cd29e1`. Improvement 1 (calibration and risk bands) is `0800886`. Milestone 8 awaits approval.*
 
 ---
 
@@ -41,7 +41,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed (`35dea4c`), Low findings fixed (`e7e00a7`), L9 closed by owner decision (`1db719b`); awaiting approval | `35dea4c` | `docs/milestone_8_audit_report.md` |
 | After M8, improvement 1: calibration and risk bands | done; CI full-pipeline passed; not yet reviewed by the owner | `0800886` | `reports/calibration_report.md` |
 | After M8, improvement 2: calibration limitations (refit check, monitoring) | done; CI full-pipeline passed; not yet reviewed by the owner | `4cd29e1` | `reports/calibration_report.md` §6, §9 |
-| After M8, improvement 3: testing priority 1 (quality gate, behavioural tests, CLI tests, warnings as errors) | done; the gate has not yet run in CI | the commit after `497981d` | README §13 |
+| After M8, improvement 3: testing priority 1 (quality gate, behavioural tests, CLI tests, warnings as errors) | done; CI full-pipeline and quality gate passed; not yet reviewed by the owner | `5cb8d75` | README §13 |
 
 Other commits:
 - `3e25d2f` added this file;
@@ -52,6 +52,14 @@ Other commits:
 - `826d95d` moved CI to `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
 
 Test suite after improvement 3 (2026-12-13): **620 passed, 0 failed, 0 skipped** in 633 s locally, 98% line coverage of `src/`, warnings as errors. After improvement 2: 561 passed, 97%; after improvement 1: 523 passed, 96%. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
+On GitHub Actions, 2026-12-14, with the testing improvements (`5cb8d75`), warnings as errors:
+- `tests` job, push run 49129009057: passed (the first CI run with warnings as errors).
+- `full-pipeline` job, run by hand, 49178542968 (16 min): **620 passed, 0 skipped**, 98% coverage; its
+  `tests` job 584 passed, 36 skipped (packaged-model and behavioural tests). **Quality gate: 17 of 17
+  checks passed**, every compared metric unchanged (ROC-AUC 0.8433, PR-AUC 0.6502, recall 0.7914,
+  precision 0.5211, ECE 0.0205, same model, threshold and band churn rates). Same 14 report files
+  differ as before (`calibration_run.json` 7 lines); calibration report and CSVs byte-identical.
+
 On GitHub Actions, 2026-12-13, with the refit check and monitoring (`4cd29e1`):
 - `tests` job, push run 49082926080: 557 passed, 4 skipped, 97% coverage.
 - `full-pipeline` job, run by hand, 49083784780 (14 min): **561 passed, 0 skipped**, 97% coverage; same
@@ -547,7 +555,7 @@ is_churn_risk = proba >= threshold
   - *Model quality gate* (`src/models/quality_gate.py`, `scripts/check_model_quality.py`, config
     `quality_gate:`): last step of the `full-pipeline` job (`if: !cancelled()`), against the committed
     `evaluation_run.json` / `calibration_run.json` copied to `$RUNNER_TEMP/baseline` before training.
-    17 checks; all pass on the committed outputs. Not yet run in CI.
+    17 checks; all pass on the committed outputs, locally and in CI run 49178542968 (2026-12-14).
   - *Behavioural tests* (`tests/test_model_behaviour.py`, 32): contract, tenure and support services
     move the score the expected way on 6 made-up profiles; gender, customer ID, batch and row order
     invariance; score -> probability -> band consistency. On a reversed model all 22 directional

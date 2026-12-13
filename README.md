@@ -552,29 +552,30 @@ pytest --cov=src --cov-report=term-missing
 pytest -m integration
 ```
 
-**Latest local result (2026-12-13, after the testing improvements, warnings as errors):** **620 passed, 0 failed, 0 skipped** in 633 s, with **98% line coverage** of `src/` (16 of them are the integration tests, 32 the behavioural tests). Before them it was 561 passed (97%); after the Milestone 8 fixes, 434 passed in 249 s. The CI results below predate the testing improvements.
+**Latest local result (2026-12-13, after the testing improvements, warnings as errors):** **620 passed, 0 failed, 0 skipped** in 633 s, with **98% line coverage** of `src/` (16 of them are the integration tests, 32 the behavioural tests). Before them it was 561 passed (97%); after the Milestone 8 fixes, 434 passed in 249 s.
 
 **Continuous integration** ([`.github/workflows/tests.yml`](.github/workflows/tests.yml), Ubuntu,
 Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
 - `tests`, on every push and pull request: downloads and verifies the dataset,
   freezes the split and runs the suite with a 90% coverage floor. Latest
-  result (2026-12-13, with the refit check and monitoring): 557 passed,
-  4 skipped, 97% coverage.
-  The 4 skips are the packaged-model tests, because this job trains no model.
+  result (2026-12-14, with the testing improvements, warnings as errors): 584
+  passed, 36 skipped, 98% coverage.
+  The 36 skips are the packaged-model and behavioural tests, because this job
+  trains no model.
 - `full-pipeline`, weekly (Mondays 05:00 UTC) or started by hand: also trains,
   evaluates, calibrates and packages the model, runs the whole suite, and ends
   with the **model quality gate** (below), which fails the job if the new model
-  is worse than the committed one. Latest result (before the gate was added) (2026-12-13, with the refit check and monitoring): **561
-  passed, 0 skipped** in 14 minutes, with the same selected models and test
-  scores as the committed reports, the same calibrator (slope 1.1061,
-  intercept -0.9003) and band edges, the refit check passed, and a
-  byte-identical calibration report (refit-check section included) and
-  calibration CSVs. Its regenerated figures and training CSVs are not
-  byte-identical to the committed ones, which were built on Windows (fit times,
-  image rendering), and `calibration_run.json` differs in 7 lines (the Python
-  version and full-precision values; the job lists only which files changed);
-  the scores match. The earlier runs (2026-12-13 with calibration alone, 523
-  passed; 2026-12-09, 434 passed) matched too.
+  is worse than the committed one. Latest result (2026-12-14, the first run
+  with the gate): **620 passed, 0 skipped** in 16 minutes, warnings as errors,
+  and **all 17 gate checks passed**, with every compared metric unchanged (test
+  ROC-AUC 0.8433, PR-AUC 0.6502, recall 0.7914, precision 0.5211, ECE 0.0205,
+  the same model, threshold and band churn rates). The calibration report and
+  CSVs were byte-identical to the committed ones. Its regenerated figures and
+  training CSVs are not byte-identical to the committed ones, which were built
+  on Windows (fit times, image rendering), and `calibration_run.json` differs
+  in 7 lines (the Python version and full-precision values; the job lists only
+  which files changed). The earlier runs (2026-12-13: 561, 523 passed;
+  2026-12-09: 434 passed) matched too.
 
 **Model quality gate** (`python scripts/check_model_quality.py --baseline DIR`).
 Before the pipeline overwrites them, the job copies the committed
@@ -589,7 +590,8 @@ compares the new ones with them. It fails when:
 
 It reads only those two files (no data), prints every check and adds a table to
 the GitHub job summary. The limits live in `quality_gate:` in
-`configs/config.yaml`. Against the committed outputs all 17 checks pass.
+`configs/config.yaml`. All 17 checks pass against the committed outputs,
+locally and in its first CI run (2026-12-14).
 
 **Behavioural tests** (`tests/test_model_behaviour.py`) check what the packaged
 model learned, on six made-up customer profiles (no dataset row, so the test
