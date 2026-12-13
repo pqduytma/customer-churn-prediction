@@ -39,6 +39,7 @@ IBM Telco Customer Churn dataset. The project covers the full workflow:
 15. [Limitations](#15-limitations)
 16. [Future improvements](#16-future-improvements)
 17. [Calibration and monitoring in brief](#17-calibration-and-monitoring-in-brief)
+18. [Testing in brief](#18-testing-in-brief)
 
 ## 1. Project overview
 
@@ -800,3 +801,59 @@ the calibrator never learned from:
 - **What is still untested?** The monitoring has not run on real new
   customers; this dataset has none. It is tested on synthetic customers whose
   churn rate shifts.
+
+## 18. Testing in brief
+
+A short explanation of how the project is tested and why, for readers who want
+the reasoning (details: §13).
+
+**In short.** The suite already had 97% line coverage, so more coverage was not
+the gap. The gaps were in *kinds* of testing. The most important was that CI
+could pass while the model got worse. Four additions closed the biggest gaps:
+a model quality gate, behavioural tests on the trained model, tests for the
+command-line entry points, and warnings treated as errors. The suite now has
+620 tests at 98% coverage.
+
+### What was tested before, and what was missing
+
+- **Already there:** unit tests per module, real-data tests, tests on the
+  packaged model, an end-to-end run from raw CSV to prediction, a 90% coverage
+  floor on every push, and a weekly full retrain.
+- **Missing:** the weekly retrain ended with a `git diff --stat`, which lists
+  changed files but never fails. If a retrain had dropped test ROC-AUC from
+  0.843 to 0.80, CI would still have passed. The tests checked the plumbing,
+  not what the model learned.
+
+### The four additions
+
+| Addition | What it does | Evidence it works |
+|---|---|---|
+| **Model quality gate** | The last step of the weekly retrain. It compares the new metrics with the committed ones and fails on floors (ROC-AUC 0.80, PR-AUC 0.60, ECE 0.05), a changed model or threshold, a fall above 0.01, or a band churn rate outside its committed interval | 17 checks; 23 tests break one thing at a time; first CI run passed with every metric unchanged |
+| **Behavioural tests** | On six made-up customers: longer contracts, longer tenure and support services must not raise the score; gender, customer ID, batch size and row order must not matter | 32 tests; all 22 directional ones fail on a deliberately reversed model |
+| **Command-line tests** | Run the train, evaluate and calibrate entry points on small synthetic runs | Closed most of the remaining uncovered lines |
+| **Warnings are errors** | Any warning fails the test that raised it | The suite was already warning-free, locally and in CI |
+
+### Principles behind the choices
+
+- **"CI passed" should mean "the model is still good",** not just "nothing
+  crashed".
+- **Never read the test split again.** The gate reads only metric files the
+  pipeline wrote; the behavioural tests use made-up customers.
+- **Measure before setting a tolerance.** The behavioural tolerances (0.02
+  slack, 0.10 minimum effect) were set after measuring the real model: its
+  worst tenure rise was +0.008, and its smallest effects were 0.159 for contract
+  and 0.26 for tenure.
+- **Prove a test can fail.** A test that passes on a broken model protects
+  nothing, so the behavioural tests were run once against a reversed model.
+
+### Common questions
+
+- **Won't the gate block a deliberate change?** Rises always pass, and the
+  baseline is whatever is committed. After a deliberate change, commit the new
+  outputs and they become the baseline.
+- **Why made-up customers, not real ones?** Real held-out customers are the
+  test split, which has already been read twice. Made-up customers test what
+  the model learned without touching it.
+- **What is not tested yet?** Fairness across subgroups, property-based
+  testing, Windows and newest-dependency CI jobs, notebooks in CI, and
+  mutation testing. These are listed under §16.

@@ -255,7 +255,7 @@ reports/                       data_investigation.md, data_cleaning.md, data_val
                                precision_recall_curve, threshold_analysis, calibration_reliability,
                                risk_bands): 24 PNGs
 docs/                          milestone_1..7_report.md, this file
-README.md                      17 sections: overview ... future work, calibration in brief; real commands and results
+README.md                      18 sections: overview ... future work, calibration and testing in brief; real commands and results
 data/raw/                      downloaded CSV (git-ignored)
 data/processed/                clean CSV, train.csv, test.csv (git-ignored);
                                split_manifest.json (committed)
@@ -594,9 +594,9 @@ is_churn_risk = proba >= threshold
 
 ## 11. Explaining the post-audit work (interview notes)
 
-First-person talking points for improvements 1 and 2. Every number is from the committed outputs
-(`reports/calibration_report.md`, `reports/metrics/calibration_run.json`). The README's §17 is the
-neutral short version.
+First-person talking points for improvements 1-3. Every number is from the committed outputs
+(`reports/calibration_report.md`, `reports/metrics/calibration_run.json`) or from the recorded test and
+CI runs. The README's §17 (calibration, monitoring) and §18 (testing) are the neutral short versions.
 
 ### Calibration and risk bands (improvement 1)
 
@@ -668,3 +668,51 @@ sure no conclusion depends on it."
   collapsing toward each other.
 - *What would you add in production?* Schedule `check` when outcomes arrive, alert on exit code 3, and log
   each recalibration's before/after numbers next to the model version.
+
+### Testing (improvement 3)
+
+**30 seconds:** "The suite already had 97% line coverage, so I looked for missing *kinds* of testing
+instead of more coverage. The biggest gap: CI could pass while the model got worse, because the weekly
+retrain ended with a diff that never fails. I added a model quality gate that compares the new metrics
+with the committed ones and fails on any real drop. I added behavioural tests that check what the model
+learned on made-up customers, and proved they fail on a deliberately reversed model. I also tested the
+command-line entry points and made warnings fail the tests. 620 tests now pass at 98% coverage, and the
+gate passed its first CI run with every metric unchanged."
+
+- **How I analysed it:** coverage per file (the misses were mostly `main()` functions), then test *types*:
+  no quality assertion beyond ROC-AUC > 0.7, no behavioural, subgroup, property-based, mutation or
+  performance tests, one platform (Ubuntu) while development is on Windows, notebooks never run in CI.
+- **Quality gate:** before retraining, the job copies the committed `evaluation_run.json` and
+  `calibration_run.json` aside. Afterwards it checks absolute floors (ROC-AUC 0.80, PR-AUC 0.60,
+  ECE 0.05), calibration provenance, the refit check and band agreement. Against the baseline it checks
+  the model and threshold are unchanged, metrics fell by at most 0.01, and band rates stay inside their
+  committed 95% intervals. 17 checks, with a table in the GitHub job summary. It runs even if the tests
+  failed, so both results show. It reads metric files only, so no new test read.
+- **Behavioural tests:** directional checks (contract, tenure, tech support, online security),
+  invariance (gender, ID, batch, row order) and consistency (score -> probability -> band). Tolerances
+  set after measuring: worst tenure rise +0.008, smallest effects 0.159 (contract) and 0.26 (tenure),
+  gender at most 0.010. On a reversed model (1 − score), 22 of 22 directional tests fail and the 10
+  symmetric ones still pass, as they should.
+- **Probes that needed no change:** empty input rejected clearly; an Excel CSV with a UTF-8 BOM reads
+  correctly; 55 ms for 1 customer, 2.8 s for 10,000. Duplicate customer IDs pass through silently: a
+  policy decision for the owner, not a bug.
+- **Results:** 620 tests, 98% coverage, warning-free. First CI full pipeline with the gate (2026-12-14):
+  17 of 17 checks passed, ROC-AUC 0.8433, PR-AUC 0.6502, recall 0.7914, precision 0.5211 and ECE 0.0205,
+  all unchanged.
+- **Lessons worth telling:** (1) line coverage measures what ran, not what is checked; (2) "CI passed"
+  had quietly meant "nothing crashed"; (3) set tolerances from measurements, and prove a test fails on a
+  broken input before trusting it.
+
+**Likely follow-up questions (testing)**
+
+- *Won't the gate block a legitimate improvement?* Rises always pass. The baseline is the committed
+  outputs, so committing a deliberate change resets it.
+- *Why 0.01 and those floors?* Judgement calls below the current results, kept in `quality_gate:` in
+  the config. A 0.01 fall in ROC-AUC is larger than the run-to-run noise here: the pipeline is
+  deterministic and reproduces the metrics exactly.
+- *Why not test behaviour on real customers?* The real held-out customers are the test split, already
+  read twice. Made-up customers test the learned relationships without touching it.
+- *Isn't a random forest non-monotonic?* Yes, hence the 0.02 slack, about twice the worst jaggedness
+  measured. The minimum-effect checks stop the slack from hiding a flat or reversed relationship.
+- *What next?* Subgroup evaluation on out-of-fold predictions, Hypothesis property tests, Windows and
+  newest-dependency CI jobs, notebook smoke runs, mutation testing, and a loose performance budget.
