@@ -243,7 +243,7 @@ reports/                       data_investigation.md, data_cleaning.md, data_val
                                precision_recall_curve, threshold_analysis, calibration_reliability,
                                risk_bands): 24 PNGs
 docs/                          milestone_1..7_report.md, this file
-README.md                      16 sections: overview ... limitations, future work; real commands and results
+README.md                      17 sections: overview ... future work, calibration in brief; real commands and results
 data/raw/                      downloaded CSV (git-ignored)
 data/processed/                clean CSV, train.csv, test.csv (git-ignored);
                                split_manifest.json (committed)
@@ -556,3 +556,80 @@ is_churn_risk = proba >= threshold
   - `.gitattributes` (`* text=auto`) added for the LF/CRLF warnings.
   - `src` is an unusual name for an installed package. It follows the owner's
     required file layout.
+
+## 11. Explaining the post-audit work (interview notes)
+
+First-person talking points for improvements 1 and 2. Every number is from the committed outputs
+(`reports/calibration_report.md`, `reports/metrics/calibration_run.json`). The README's §17 is the
+neutral short version.
+
+### Calibration and risk bands (improvement 1)
+
+**30 seconds:** "The model ranked customers well, but its scores were inflated: they averaged 40% while
+only 26.5% churned, so 0.6 didn't mean a 60% risk. I added a calibration step that turns the score into
+a real probability without changing the ranking or any prediction, then grouped customers into four
+risk bands the retention team can act on. On the held-out test set the calibrated probabilities averaged
+26.9% against 26.5% observed, and the bands ran from 3.6% churn in Low to 66% in Very high."
+
+- **Problem:** balanced class weights push scores up. Ranking was fine (ROC-AUC 0.843), but summing scores
+  overstated expected churners by about 50%, which matters for budgeting offers.
+- **Approach:** Platt scaling, `sigmoid(1.1061 × logit(score) − 0.9003)`, fitted on the out-of-fold
+  training scores that chose the threshold. Strictly increasing, so ranking, AUCs and every decision are
+  unchanged; two parameters on 5,634 rows. Isotonic reported, not packaged (test PR-AUC 0.650 -> 0.631).
+  Not `CalibratedClassifierCV`: it would refit the evaluated pipeline.
+- **Bands:** Low < 10%, Medium to 28.9%, High to 50%, Very high. High starts at the calibrated threshold,
+  decided on the raw score, so High + Very high = the 568 flagged test customers, 0 mismatches.
+  Very high: two in three leave; Low: about 1 in 28. Summed probabilities = expected churners.
+- **Discipline:** calibrator and bands fixed before the test read; recomputed OOF scores must match the
+  evaluation record exactly (or the step refuses); the test read only reports; a test flips all test
+  labels and checks nothing packaged changes.
+- **Results (test):** mean 40.2% -> 26.9% (observed 26.5%); ECE 0.136 -> 0.021; Brier 0.160 -> 0.136;
+  ROC-AUC 0.843 unchanged; all 10 equal-size bins inside the 95% interval.
+- **Engineering:** bundle v3 carries calibrator and bands and is validated on load (slope > 0, bands tile
+  0-1, High edge = calibrated threshold); packaging refuses a calibration made for another model,
+  threshold or evaluation run; `predict()` returns `churn_score`, `churn_probability`, `risk_band`.
+
+### Refit check and monitoring (improvement 2)
+
+**30 seconds:** "After calibrating, I had three open questions about whether the probabilities would hold
+on customers the calibrator never saw: it learned from fold models but runs on the final model; the churn
+rate may change in production; and I had already read the test split twice. I answered the first with a
+training-only check: the gap was a tenth of a percentage point. For the second I built monitoring that
+detects drift on newly labelled customers and refits two parameters. The third can't be undone, so I made
+sure no conclusion depends on it."
+
+- **One problem, not three:** all ask whether `churn_probability` holds on unseen customers, so one answer
+  fits: measure calibration on data the calibrator did not learn from (inside training now, new labelled
+  customers later).
+- **Refit check:** rebuild the deployment situation one level down. In each of 5 outer folds: calibrator
+  from inner OOF scores (models on 64%), applied to a model refitted on the outer 80%, scored on the
+  unseen 20%. Result: 26.64% vs 26.54%, slope 0.996 [0.935, 1.056], intercept −0.010; fold calibrators
+  stable (slope 1.099-1.119). A gate (the step stops on failure), ~40 s, runs in weekly CI. Limit: 64% ->
+  80%, not 80% -> 100%; same direction, so a reasonable proxy.
+- **Monitoring:** `check` (mean vs observed, calibration slope, churn per band; exit 0 OK / 3 refit /
+  2 error), `recalibrate` (>= 500 customers, 50 churners; before/after cross-fitted), `adjust --churn-rate`
+  (intercept + logit(new) − logit(old): Bayes' rule, exact only when *how many* churn changes, not *who*).
+- **Design choices:** drift must be beyond tolerance (±2 points, slope 0.8-1.25) *and* statistically clear,
+  one rule for both the check and monitoring; never overwrite the model read; decisions never change, so
+  recalibration is low-risk. Real example: `adjust --churn-rate 0.30` moves the High edge 0.289 -> 0.325.
+- **Test split:** cannot be un-read; it was stated plainly, and the conclusions were moved off it.
+- **Verification:** calibrator, bands and earlier outputs byte-identical; full pipeline on Linux CI passed
+  with the refit check and a byte-identical report; 561 tests, 97% coverage.
+- **Lessons worth telling:** (1) the new check failed on synthetic test data with almost no signal
+  (ROC-AUC 0.55); the check was right, so the fixture was fixed, not the check. (2) one later batch gave
+  a slope of 0.77 (about 240 churners, noisy), so that test asserts only the level that recalibration must
+  fix, instead of choosing a seed that passes.
+
+### Likely follow-up questions
+
+- *Why not lower the threshold or drop class weights?* The threshold controls who is flagged, not what
+  the number means; dropping class weights is a new model that must be re-evaluated.
+- *How did you pick 10% and 50%?* Business choices (almost never needs an offer; more likely to leave than
+  stay), kept in the config so they change without retraining.
+- *Why not recalibrate on a schedule?* Refitting without evidence adds noise and model versions; `check`
+  makes it a response to measured drift.
+- *Why those tolerances?* Judgement calls in the config; the clarity requirement decides what is real.
+- *What if the ranking degrades?* That needs retraining: watch ROC-AUC in `check` and band rates
+  collapsing toward each other.
+- *What would you add in production?* Schedule `check` when outcomes arrive, alert on exit code 3, and log
+  each recalibration's before/after numbers next to the model version.

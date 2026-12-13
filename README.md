@@ -38,6 +38,7 @@ IBM Telco Customer Churn dataset. The project covers the full workflow:
 14. [Generated reports](#14-generated-reports)
 15. [Limitations](#15-limitations)
 16. [Future improvements](#16-future-improvements)
+17. [Calibration and monitoring in brief](#17-calibration-and-monitoring-in-brief)
 
 ## 1. Project overview
 
@@ -680,3 +681,83 @@ Not committed:
   validation, and monitor input drift and unseen-category rates; schedule
   `monitor_calibration.py check` once outcomes arrive.
 - Use a non-pickle model format (skops or ONNX) and track experiments (MLflow).
+
+## 17. Calibration and monitoring in brief
+
+A short explanation of the two post-audit improvements, for readers who want
+the reasoning without the details (full write-up:
+[`reports/calibration_report.md`](reports/calibration_report.md)).
+
+**In short.** The model ranked customers well, but its scores were inflated:
+they averaged 40% while 26.5% of customers churned, so a score of 0.6 did not
+mean a 60% risk. A calibration step turns the score into a probability without
+changing the ranking or any prediction, and four risk bands make it usable by
+the retention team. A refit check and a monitoring tool then make sure those
+probabilities keep meaning what they say.
+
+### Why the score needed calibrating
+
+- Training with balanced class weights helps the model notice the minority
+  class (churners), but pushes every score up.
+- Ranking was fine (ROC-AUC 0.843); the scale was not. Summing the scores
+  overstated the expected number of churners by about half, which matters for
+  budgeting retention offers.
+
+### How it was calibrated
+
+- **Platt scaling:** `probability = sigmoid(1.1061 × logit(score) − 0.9003)`,
+  two parameters fitted on the out-of-fold training scores (each from a model
+  that never saw that customer), the same scores that chose the threshold.
+- **Why a sigmoid:** it is strictly increasing, so the ranking, ROC-AUC, PR-AUC
+  and every yes/no prediction stay exactly as evaluated, and two parameters
+  leave little room to overfit. Isotonic regression was reported but not used:
+  its ties cut test PR-AUC from 0.650 to 0.631.
+- **Why not refit the model:** `CalibratedClassifierCV` would retrain the
+  pipeline that was already evaluated. A separate calibrator on top keeps the
+  evaluation valid.
+
+### Risk bands
+
+| Band | Calibrated probability | Test: share of customers | Test: churn rate |
+|---|---|---|---|
+| Low | under 10% | 37% | 3.6% |
+| Medium | 10% to 28.9% | 23% | 18.5% |
+| High | 28.9% to 50% | 18% | 35.2% |
+| Very high | 50% and above | 22% | 66.0% |
+
+High starts at the decision threshold (0.50 on the score = 28.9% calibrated),
+so High and Very high are exactly the flagged customers (568 on the test set,
+0 mismatches). The 10% and 50% edges are business choices in the config.
+
+### Results on the test set
+
+| | Raw score | Calibrated |
+|---|---|---|
+| Mean predicted (observed 26.5%) | 40.2% | 26.9% |
+| Expected calibration error | 0.136 | 0.021 |
+| Brier score | 0.160 | 0.136 |
+| ROC-AUC | 0.843 | 0.843 (unchanged by design) |
+
+### Will the probabilities hold?
+
+Three open questions, all asking whether the probabilities hold on customers
+the calibrator never learned from:
+
+| Question | Answer |
+|---|---|
+| The calibrator learns from fold models but runs on the final model | **Checked on training data only.** The situation is rebuilt one level down (calibrator from inner folds, model refitted on 80%, scored on the unseen 20%): 26.64% predicted vs 26.54% observed, slope 0.996. The calibration step stops if this check fails. |
+| The probabilities are tied to a 26.5% churn rate | **Monitored.** `monitor_calibration.py check` flags drift on newly labelled customers; `recalibrate` refits the two parameters; `adjust` handles a known new churn rate when no labels exist yet. Decisions never change, and the model file read is never overwritten. |
+| The test split has been read twice | **Cannot be undone.** No conclusion depends on the second read any more; fresh data, through the monitoring check, is the real test. |
+
+### Common questions
+
+- **Why not just change the threshold?** The threshold decides *who* is
+  flagged, not what the number *means*.
+- **How is drift told apart from noise?** It counts only when it exceeds the
+  tolerance (±2 points, slope 0.8–1.25) *and* the 95% interval excludes perfect
+  calibration, so a small batch cannot trigger a refit by chance.
+- **What if the ranking itself degrades?** Calibration cannot fix that: a
+  falling ROC-AUC in the `check` output means retraining, not recalibrating.
+- **What is still untested?** The monitoring has not run on real new
+  customers; this dataset has none. It is tested on synthetic customers whose
+  churn rate shifts.
