@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-13, after improvement 2 (refit check and calibration monitoring). Improvement 1 (calibration and risk bands) is `0800886`. Milestone 8 awaits approval.*
+*Last updated: 2026-12-13, after improvement 2 (refit check and calibration monitoring, `4cd29e1`; full-pipeline CI passed). Improvement 1 (calibration and risk bands) is `0800886`. Milestone 8 awaits approval.*
 
 ---
 
@@ -40,7 +40,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 7. Automated testing and documentation | approved | `c7269e8` | `docs/milestone_7_report.md`, `README.md` |
 | 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed (`35dea4c`), Low findings fixed (`e7e00a7`), L9 closed by owner decision (`1db719b`); awaiting approval | `35dea4c` | `docs/milestone_8_audit_report.md` |
 | After M8, improvement 1: calibration and risk bands | done; CI full-pipeline passed; not yet reviewed by the owner | `0800886` | `reports/calibration_report.md` |
-| After M8, improvement 2: calibration limitations (refit check, monitoring) | done; not yet run in CI or reviewed by the owner | the commit after `0c9a79b` | `reports/calibration_report.md` §6, §9 |
+| After M8, improvement 2: calibration limitations (refit check, monitoring) | done; CI full-pipeline passed; not yet reviewed by the owner | `4cd29e1` | `reports/calibration_report.md` §6, §9 |
 
 Other commits:
 - `3e25d2f` added this file;
@@ -51,6 +51,15 @@ Other commits:
 - `826d95d` moved CI to `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
 
 Test suite after improvement 2 (2026-12-13): **561 passed, 0 failed, 0 skipped** in 524 s locally, 97% line coverage of `src/`. After improvement 1: 523 passed, 96%. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
+On GitHub Actions, 2026-12-13, with the refit check and monitoring (`4cd29e1`):
+- `tests` job, push run 49082926080: 557 passed, 4 skipped, 97% coverage.
+- `full-pipeline` job, run by hand, 49083784780 (14 min): **561 passed, 0 skipped**, 97% coverage; same
+  test scores, calibrator and band edges; the refit check passed (the stage stops otherwise);
+  `calibration_report.md` (refit-check section included) and the calibration CSVs byte-identical.
+  `calibration_run.json` differed in 7 lines (3 before the refit check). `git diff --stat` does not show
+  which; probably the Python version and full-precision refit-check values, since the report that rounds
+  them matched exactly. Figures and training CSVs differ as before.
+
 On GitHub Actions (Ubuntu, Python 3.12, `requirements-lock.txt`), 2026-12-13, with calibration (`0800886`):
 - `tests` job, push run 49066354529: 519 passed, 4 skipped (the packaged-artifact tests), 96% coverage.
 - `full-pipeline` job, run by hand, 49077817772 (12 min): **523 passed, 0 skipped**, 96% coverage; same

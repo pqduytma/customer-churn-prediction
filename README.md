@@ -550,24 +550,28 @@ pytest --cov=src --cov-report=term-missing
 pytest -m integration
 ```
 
-**Latest local result (2026-12-13, after the refit check and calibration monitoring):** **561 passed, 0 failed, 0 skipped** in 524 s, with **97% line coverage** of `src/` (16 of them are the integration tests). With calibration alone it was 523 passed; after the Milestone 8 fixes, 434 passed in 249 s. The CI results below predate the monitoring.
+**Latest local result (2026-12-13, after the refit check and calibration monitoring):** **561 passed, 0 failed, 0 skipped** in 524 s, with **97% line coverage** of `src/` (16 of them are the integration tests). With calibration alone it was 523 passed; after the Milestone 8 fixes, 434 passed in 249 s.
 
 **Continuous integration** ([`.github/workflows/tests.yml`](.github/workflows/tests.yml), Ubuntu,
 Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
 - `tests`, on every push and pull request: downloads and verifies the dataset,
   freezes the split and runs the suite with a 90% coverage floor. Latest
-  result (2026-12-13, with calibration): 519 passed, 4 skipped, 96% coverage.
+  result (2026-12-13, with the refit check and monitoring): 557 passed,
+  4 skipped, 97% coverage.
   The 4 skips are the packaged-model tests, because this job trains no model.
 - `full-pipeline`, weekly (Mondays 05:00 UTC) or started by hand: also trains,
   evaluates, calibrates and packages the model, then runs the whole suite.
-  Latest result (2026-12-13, the first run with calibration): **523 passed,
-  0 skipped** in 12 minutes, with the same selected models and test scores as
-  the committed reports, the same calibrator (slope 1.1061, intercept -0.9003)
-  and band edges, and a byte-identical calibration report and calibration CSVs.
-  Its regenerated figures and training CSVs are not byte-identical to the
-  committed ones, which were built on Windows (fit times, image rendering), and
-  `calibration_run.json` differs in 3 lines, including the Python version; the
-  scores match. The three earlier runs (2026-12-09, 434 passed) matched too.
+  Latest result (2026-12-13, with the refit check and monitoring): **561
+  passed, 0 skipped** in 14 minutes, with the same selected models and test
+  scores as the committed reports, the same calibrator (slope 1.1061,
+  intercept -0.9003) and band edges, the refit check passed, and a
+  byte-identical calibration report (refit-check section included) and
+  calibration CSVs. Its regenerated figures and training CSVs are not
+  byte-identical to the committed ones, which were built on Windows (fit times,
+  image rendering), and `calibration_run.json` differs in 7 lines (the Python
+  version and full-precision values; the job lists only which files changed);
+  the scores match. The earlier runs (2026-12-13 with calibration alone, 523
+  passed; 2026-12-09, 434 passed) matched too.
 
 The suite has one file per module (data loading, validation, cleaning,
 preparation, leakage audit, preprocessing, EDA, training, evaluation,
