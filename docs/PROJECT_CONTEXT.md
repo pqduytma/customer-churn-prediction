@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-13, after improvement 2 (refit check and calibration monitoring, `4cd29e1`; full-pipeline CI passed). Improvement 1 (calibration and risk bands) is `0800886`. Milestone 8 awaits approval.*
+*Last updated: 2026-12-13, after improvement 3 (testing priority 1). Improvement 2 (refit check and calibration monitoring) is `4cd29e1`. Improvement 1 (calibration and risk bands) is `0800886`. Milestone 8 awaits approval.*
 
 ---
 
@@ -41,6 +41,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed (`35dea4c`), Low findings fixed (`e7e00a7`), L9 closed by owner decision (`1db719b`); awaiting approval | `35dea4c` | `docs/milestone_8_audit_report.md` |
 | After M8, improvement 1: calibration and risk bands | done; CI full-pipeline passed; not yet reviewed by the owner | `0800886` | `reports/calibration_report.md` |
 | After M8, improvement 2: calibration limitations (refit check, monitoring) | done; CI full-pipeline passed; not yet reviewed by the owner | `4cd29e1` | `reports/calibration_report.md` §6, §9 |
+| After M8, improvement 3: testing priority 1 (quality gate, behavioural tests, CLI tests, warnings as errors) | done; the gate has not yet run in CI | the commit after `497981d` | README §13 |
 
 Other commits:
 - `3e25d2f` added this file;
@@ -50,7 +51,7 @@ Other commits:
 - `7759e08` and `3e9b053` updated the cited hashes after the two history rewrites (§10, Housekeeping);
 - `826d95d` moved CI to `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
 
-Test suite after improvement 2 (2026-12-13): **561 passed, 0 failed, 0 skipped** in 524 s locally, 97% line coverage of `src/`. After improvement 1: 523 passed, 96%. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
+Test suite after improvement 3 (2026-12-13): **620 passed, 0 failed, 0 skipped** in 633 s locally, 98% line coverage of `src/`, warnings as errors. After improvement 2: 561 passed, 97%; after improvement 1: 523 passed, 96%. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
 On GitHub Actions, 2026-12-13, with the refit check and monitoring (`4cd29e1`):
 - `tests` job, push run 49082926080: 557 passed, 4 skipped, 97% coverage.
 - `full-pipeline` job, run by hand, 49083784780 (14 min): **561 passed, 0 skipped**, 97% coverage; same
@@ -198,7 +199,7 @@ configs/config.yaml            single source of truth: paths, URL + SHA-256, sch
                                split, preprocessing, feature_engineering, training (grids, CV,
                                selection rule), evaluation (threshold policy, bootstrap, decision rule),
                                calibration (method, comparisons, cross-fitting, bins, risk bands,
-                               drift tolerance, recalibration minimum),
+                               drift tolerance, recalibration minimum), quality_gate (floors, max drop),
                                inference (artifact name, model, threshold, reference rows)
 pyproject.toml                 package `src` (editable install); pytest settings and `integration` marker
 src/config.py                  load_config / get_config -> frozen ProjectConfig (validated)
@@ -224,6 +225,8 @@ src/models/calibrate.py        after M8: fit_sigmoid, cross_fitted_probabilities
 src/models/calibration_report.py  render/write reports/calibration_report.md
 src/models/monitor.py          improvement 2: read_labels, check_calibration, recalibrate, adjust_to_churn_rate,
                                rebase_risk_bands, CLI main (check / recalibrate / adjust)
+src/models/quality_gate.py     improvement 3: read_snapshot, absolute_checks, baseline_checks, run_gate,
+                               summary_markdown, CLI main (exit 0 pass / 1 fail)
 src/models/training_report.py  render/write reports/model_training_report.md
 src/models/evaluate.py         classification_metrics, threshold_curve, select_threshold, out_of_fold_probabilities,
                                bootstrap_metrics, decide, run_evaluation, plot_*, save_evaluation_outputs, main
@@ -232,10 +235,11 @@ src/models/predict.py          load_model (SHA-256 check, then unpickle), valida
                                apply_calibration, assign_risk_bands, predict, predict_one, CLI main;
                                errors InvalidInputError, ModelIntegrityError, ModelValidationError
 scripts/                       download_data, investigate_data, clean_data, prepare_data, train_models,
-                               evaluate_models, calibrate_model, package_model, predict, monitor_calibration (thin wrappers)
+                               evaluate_models, calibrate_model, package_model, predict, monitor_calibration,
+                               check_model_quality (thin wrappers)
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
-tests/                         561 tests: one file per area + test_integration.py (end-to-end workflow);
+tests/                         620 tests: one file per area + test_integration.py (end-to-end workflow);
                                conftest builds a synthetic raw frame from the real schema
 reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
                                model_training_report.md, model_evaluation_report.md, calibration_report.md,
@@ -257,7 +261,8 @@ reports/metrics/               M4: search_<model>.csv, cv_fold_scores.csv, cv_su
                                risk_bands.csv, calibration_run.json
 ```
 
-Tests per file: `test_model_persistence` 253, `test_calibration` 55, `test_evaluation` 43, `test_training` 38, `test_preprocessing` 37, `test_monitor` 22,
+Tests per file: `test_model_persistence` 253, `test_calibration` 56, `test_evaluation` 44, `test_training` 40, `test_preprocessing` 37,
+`test_model_behaviour` 32, `test_quality_gate` 23, `test_monitor` 22,
 `test_data_validation` 25, `test_load_data` 17, `test_clean_data` 16, `test_integration` 16, `test_prepare_data` 14,
 `test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5, `test_download_data` 4.
 
@@ -333,6 +338,9 @@ Tests per file: `test_model_persistence` 253, `test_calibration` 55, `test_evalu
 | Risk band edge "High" = the decision threshold calibrated (0.289), decided on the raw score (after M8) | "High or Very high" equals `churn_prediction == 1` by construction, so the team never sees a flagged customer in a low band. Other edges (10%, 50%) are business choices in the config |
 | Calibration drift tolerance: gap ±0.02 and slope 0.8–1.25, flagged only when also statistically clear; one rule for the refit check and for monitoring (after M8, improvement 2) | the numbers are judgement calls, kept in the config; requiring a clear interval stops a small batch triggering a refit by chance |
 | Recalibration writes a new artifact and never overwrites the one it read; pipeline, threshold and decisions unchanged (improvement 2) | replacing the production model stays a deliberate, reviewable step |
+| CI quality gate: absolute floors (test ROC-AUC 0.80, PR-AUC 0.60, ECE 0.05) plus at most a 0.01 fall vs the committed metrics; reads only the two run records (improvement 3) | a retrain could get worse and CI would still pass, since `git diff --stat` never fails; the gate turns reading logs by hand into a check. Limits are judgement calls below the current results |
+| Behavioural tests on made-up customers with a 0.02 tolerance and 0.10 minimum effects (improvement 3) | checks what the model learned without reading the test split; tolerances set after measuring the committed model (worst rise +0.008, smallest effects 0.159 and 0.26), and proven to fail on a reversed model (22 of 22 directional tests) |
+| `filterwarnings = ["error"]` (improvement 3) | the suite was warning-free; pinned dependencies mean a third-party warning only arrives with a deliberate upgrade, the right moment to see it |
 | Chart colours: Retained = blue `#257de0`, Churned = orange `#f47230`, used consistently; correlations use a blue–grey–red diverging scale | follows the dataviz reference palette; the colours never swap between charts |
 
 ## 7. Leakage audit (Milestone 3)
@@ -534,6 +542,25 @@ is_churn_risk = proba >= threshold
     (ROC-AUC 0.55), too weak for a fold-level calibrator (it fitted a negative slope). Labels are now
     drawn from a smooth churn probability (ROC-AUC ~0.75). A monitoring test asserts only the level
     after recalibration, because a slope estimated from ~240 churners is noisy (one batch gave 0.77).
+- **After M8, improvement 3: testing priority 1 (2026-12-13).** From an analysis of the
+  test suite: line coverage was 97%, so the gaps were in kinds of testing. Done:
+  - *Model quality gate* (`src/models/quality_gate.py`, `scripts/check_model_quality.py`, config
+    `quality_gate:`): last step of the `full-pipeline` job (`if: !cancelled()`), against the committed
+    `evaluation_run.json` / `calibration_run.json` copied to `$RUNNER_TEMP/baseline` before training.
+    17 checks; all pass on the committed outputs. Not yet run in CI.
+  - *Behavioural tests* (`tests/test_model_behaviour.py`, 32): contract, tenure and support services
+    move the score the expected way on 6 made-up profiles; gender, customer ID, batch and row order
+    invariance; score -> probability -> band consistency. On a reversed model all 22 directional
+    tests fail; gender and invariance tests (10) still pass, as they should. Skip without a model.
+  - *CLI tests* for `train`, `evaluate`, `calibrate` `main()` (4 tests, monkeypatched to the existing
+    synthetic runs in temp folders), closing most of the uncovered lines.
+  - *Warnings are errors* (`pyproject.toml`).
+  - Probed, no change needed: empty input rejected with a clear message; an Excel CSV with a UTF-8 BOM
+    reads correctly; 1 customer scores in 55 ms, 10,000 in 2.8 s. Duplicate customer IDs pass through
+    silently: a policy decision for the owner (priority 3, item 11).
+  - Remaining proposals (priority 2-3): subgroup evaluation on OOF training predictions, Hypothesis
+    property tests, Windows and newest-dependency CI jobs, notebook smoke runs, mutation testing,
+    a loose performance budget.
 - **Housekeeping:**
   - **History rewritten twice, before the first push:** on 2026-12-08 the local path was removed
     from every commit (it was only ever in two lines of this file); on 2026-12-09 the author and

@@ -21,3 +21,9 @@ addopts = "-ra --strict-markers"
 markers = [
     "integration: end-to-end workflow tests (raw CSV -> ... -> inference); select with -m integration",
 ]
+# Any warning fails the test that raised it. The suite ran with no warnings when this
+# was added; this keeps it that way, so a deprecation or a numerical warning is seen
+# the day it appears (dependencies are pinned in requirements-lock.txt, so a
+# third-party warning can only arrive with a deliberate upgrade). Code that expects
+# a warning asserts it with pytest.warns or warnings.catch_warnings.
+filterwarnings = ["error"]

@@ -181,6 +181,7 @@ src/                       the package (import as `src.…`)
   models/evaluation_report.py  writes reports/model_evaluation_report.md
   models/calibrate.py      out-of-fold calibrator and risk bands, refit check, one reporting pass on the test split
   models/monitor.py        calibration check, recalibration and churn-rate adjustment for new customers
+  models/quality_gate.py   fails the CI pipeline when the new model is worse than the committed one
   models/calibration_report.py  writes reports/calibration_report.md
   models/predict.py        load + verify + validate the artifact, input checks, predict, CLI
 scripts/                   one command per step (thin wrappers, see sections 7-11)
@@ -190,7 +191,7 @@ data/raw/, data/processed/ downloaded and derived data (git-ignored; split_manif
 models/                    fitted pipelines and the packaged artifact (git-ignored)
 reports/                   generated reports, figures and metric tables (committed)
 docs/                      milestone reports 1-7, the Milestone 8 audit and PROJECT_CONTEXT.md
-.github/workflows/         CI: tests on every push; full train -> calibrate -> package pipeline weekly/manual
+.github/workflows/         CI: tests on every push; full train -> calibrate -> package pipeline + quality gate weekly/manual
 requirements.txt           version ranges;  requirements-lock.txt: exact versions used
 LICENSE                    MIT, for the code and docs (not the dataset)
 ```
@@ -551,7 +552,7 @@ pytest --cov=src --cov-report=term-missing
 pytest -m integration
 ```
 
-**Latest local result (2026-12-13, after the refit check and calibration monitoring):** **561 passed, 0 failed, 0 skipped** in 524 s, with **97% line coverage** of `src/` (16 of them are the integration tests). With calibration alone it was 523 passed; after the Milestone 8 fixes, 434 passed in 249 s.
+**Latest local result (2026-12-13, after the testing improvements, warnings as errors):** **620 passed, 0 failed, 0 skipped** in 633 s, with **98% line coverage** of `src/` (16 of them are the integration tests, 32 the behavioural tests). Before them it was 561 passed (97%); after the Milestone 8 fixes, 434 passed in 249 s. The CI results below predate the testing improvements.
 
 **Continuous integration** ([`.github/workflows/tests.yml`](.github/workflows/tests.yml), Ubuntu,
 Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
@@ -561,8 +562,9 @@ Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
   4 skipped, 97% coverage.
   The 4 skips are the packaged-model tests, because this job trains no model.
 - `full-pipeline`, weekly (Mondays 05:00 UTC) or started by hand: also trains,
-  evaluates, calibrates and packages the model, then runs the whole suite.
-  Latest result (2026-12-13, with the refit check and monitoring): **561
+  evaluates, calibrates and packages the model, runs the whole suite, and ends
+  with the **model quality gate** (below), which fails the job if the new model
+  is worse than the committed one. Latest result (before the gate was added) (2026-12-13, with the refit check and monitoring): **561
   passed, 0 skipped** in 14 minutes, with the same selected models and test
   scores as the committed reports, the same calibrator (slope 1.1061,
   intercept -0.9003) and band edges, the refit check passed, and a
@@ -574,9 +576,39 @@ Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
   the scores match. The earlier runs (2026-12-13 with calibration alone, 523
   passed; 2026-12-09, 434 passed) matched too.
 
+**Model quality gate** (`python scripts/check_model_quality.py --baseline DIR`).
+Before the pipeline overwrites them, the job copies the committed
+`evaluation_run.json` and `calibration_run.json` aside; afterwards the gate
+compares the new ones with them. It fails when:
+- test ROC-AUC < 0.80, PR-AUC < 0.60 or calibrated ECE > 0.05 (absolute floors);
+- the calibration does not match the packaged model, its refit check failed, or
+  the bands disagree with the threshold;
+- the recommended model or the threshold changed, test ROC-AUC, PR-AUC, recall
+  or precision fell by more than 0.01, or ECE rose by more than 0.01;
+- a risk band's test churn rate left the committed 95% interval.
+
+It reads only those two files (no data), prints every check and adds a table to
+the GitHub job summary. The limits live in `quality_gate:` in
+`configs/config.yaml`. Against the committed outputs all 17 checks pass.
+
+**Behavioural tests** (`tests/test_model_behaviour.py`) check what the packaged
+model learned, on six made-up customer profiles (no dataset row, so the test
+split is not read): a longer contract or longer tenure, or adding tech support
+or online security, must not raise the score beyond a 0.02 tolerance;
+month-to-month vs two-year and tenure 1 vs 72 must differ by at least 0.10;
+gender may move the score by at most 0.05; the customer ID, batch size and row
+order must not matter; and a higher score must mean a higher probability and
+the same or a higher band. On a deliberately reversed model, all 22
+directional tests fail. They skip when no model is packaged.
+
+**Warnings are errors** (`filterwarnings = ["error"]` in `pyproject.toml`): the
+suite runs warning-free, and a new deprecation or numerical warning fails the
+test that raised it.
+
 The suite has one file per module (data loading, validation, cleaning,
 preparation, leakage audit, preprocessing, EDA, training, evaluation,
-persistence) plus `tests/test_integration.py`. The integration test runs the
+persistence, calibration, monitoring, quality gate, model behaviour) plus
+`tests/test_integration.py`. The integration test runs the
 complete workflow in a temporary folder: raw CSV → load → validate → clean +
 split + leakage audit → train → evaluate → package → reload → predict on raw
 records. It then checks that inference on the raw held-out rows reproduces the
@@ -681,6 +713,11 @@ Not committed:
   validation, and monitor input drift and unseen-category rates; schedule
   `monitor_calibration.py check` once outcomes arrive.
 - Use a non-pickle model format (skops or ONNX) and track experiments (MLflow).
+- Further testing: subgroup evaluation on out-of-fold training predictions,
+  property-based tests (Hypothesis) for input handling and the band logic, a
+  Windows CI job and a weekly job on the newest allowed dependency versions,
+  weekly notebook smoke runs, and mutation testing of the input checks, band
+  assignment and drift rules.
 
 ## 17. Calibration and monitoring in brief
 

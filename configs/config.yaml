@@ -230,6 +230,20 @@ calibration:
     min_customers: 500
     min_churners: 50
 
+quality_gate:
+  # scripts/check_model_quality.py, run at the end of the CI full-pipeline job.
+  # It reads only the metric files the pipeline wrote (no data, no new test read)
+  # and fails the job when the packaged model got worse. Absolute floors apply on
+  # every run; the drop limits apply when the committed outputs are given as the
+  # baseline. Judgement calls, set below the current results (ROC-AUC 0.843,
+  # PR-AUC 0.650, ECE 0.021), not learned values.
+  min_test_roc_auc: 0.80
+  min_test_average_precision: 0.60
+  max_test_ece: 0.05
+  # Largest allowed fall in test ROC-AUC, PR-AUC, recall or precision (and rise in
+  # ECE) against the baseline.
+  max_metric_drop: 0.01
+
 inference:
   # Milestone 6: the deployable model (src/models/train.py packages it,
   # src/models/predict.py loads it). One joblib file holds the COMPLETE fitted

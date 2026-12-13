@@ -442,3 +442,18 @@ class TestRunCalibration:
         np.testing.assert_allclose(result["churn_probability"], run.test_probability[SIGMOID], rtol=0, atol=1e-12)
         expected = assign_risk_bands(run.test_score, run.test_probability[SIGMOID], run.risk_bands, 0.5)
         assert list(result["risk_band"]) == list(expected)
+
+
+class TestCommandLine:
+    """``python scripts/calibrate_model.py`` drives ``main()``: it saves, reports and prints the run."""
+
+    def test_calibrates_saves_and_reports(self, project, run, monkeypatch, capsys):
+        import src.models.calibrate as calibrate_module
+
+        monkeypatch.setattr(calibrate_module, "get_config", lambda: project)
+        monkeypatch.setattr(calibrate_module, "run_calibration", lambda config: run)
+        assert calibrate_module.main([]) == 0
+        out = capsys.readouterr().out
+        assert f"random_forest: sigmoid slope {run.calibrator['slope']:.4f}" in out
+        assert "wrote reports/metrics/calibration_run.json" in out and "wrote reports/calibration_report.md" in out
+        assert (project.reports_dir / "calibration_report.md").is_file()

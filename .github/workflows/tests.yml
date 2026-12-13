@@ -4,8 +4,9 @@
 #                  tests run here instead of skipping; the real-artifact tests skip
 #                  because no model is trained in this job.
 #   full-pipeline  manual or weekly: train -> evaluate -> calibrate -> package -> whole suite,
-#                  so the packaged-artifact tests run too, and show how the
-#                  regenerated reports differ from the committed ones.
+#                  so the packaged-artifact tests run too, show how the
+#                  regenerated reports differ from the committed ones, and fail
+#                  if the new model is worse than the committed one (quality gate).
 name: tests
 
 on:
@@ -61,6 +62,10 @@ jobs:
         run: |
           python scripts/download_data.py
           python scripts/prepare_data.py
+      - name: Keep the committed metrics as the quality-gate baseline
+        run: |
+          mkdir -p "$RUNNER_TEMP/baseline"
+          cp reports/metrics/evaluation_run.json reports/metrics/calibration_run.json "$RUNNER_TEMP/baseline/"
       - name: Train, evaluate, calibrate, package
         run: |
           python scripts/train_models.py
@@ -71,3 +76,6 @@ jobs:
         run: pytest --cov=src --cov-report=term-missing
       - name: Regenerated outputs vs the committed ones (fit times always differ)
         run: git diff --stat -- reports/
+      - name: Model quality gate (fails if the new model is worse than the committed one)
+        if: ${{ !cancelled() }}
+        run: python scripts/check_model_quality.py --baseline "$RUNNER_TEMP/baseline"

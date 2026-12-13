@@ -164,6 +164,14 @@ class InferenceConfig:
 
 
 @dataclass(frozen=True)
+class QualityGateConfig:
+    min_test_roc_auc: float
+    min_test_average_precision: float
+    max_test_ece: float
+    max_metric_drop: float
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     random_seed: int
     raw_data_path: Path
@@ -181,6 +189,7 @@ class ProjectConfig:
     evaluation: EvaluationConfig
     inference: InferenceConfig
     calibration: CalibrationConfig
+    quality_gate: QualityGateConfig
 
 
 def _require(section: dict[str, Any], key: str, where: str) -> Any:
@@ -437,6 +446,16 @@ def _parse_calibration(section: dict[str, Any]) -> CalibrationConfig:
                              min_customers=sizes[0], min_churners=sizes[1])
 
 
+def _parse_quality_gate(section: dict[str, Any]) -> QualityGateConfig:
+    values = {}
+    for key in ("min_test_roc_auc", "min_test_average_precision", "max_test_ece", "max_metric_drop"):
+        value = _require(section, key, "quality_gate")
+        if isinstance(value, bool) or not isinstance(value, int | float) or not 0.0 < value < 1.0:
+            raise ConfigError(f"quality_gate.{key} must be a number strictly between 0 and 1")
+        values[key] = float(value)
+    return QualityGateConfig(**values)
+
+
 def _parse_sha256(value: Any) -> str:
     """The pinned dataset hash is mandatory: without it a changed upstream file would go unnoticed."""
     text = str(value or "").strip().lower()
@@ -523,6 +542,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         evaluation=evaluation,
         inference=_parse_inference(_require(raw, "inference", "config"), evaluation, schema),
         calibration=_parse_calibration(_require(raw, "calibration", "config")),
+        quality_gate=_parse_quality_gate(_require(raw, "quality_gate", "config")),
     )
 
 

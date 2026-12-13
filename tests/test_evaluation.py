@@ -424,3 +424,17 @@ def test_report_shows_generalisation_when_the_training_record_exists(run, small_
     name = next(iter(run.models))
     test_auc = run.models[name].test_metrics[DEFAULT]["roc_auc"]
     assert f"| 0.950 | 0.800 | {test_auc:.3f} | +0.150 | {test_auc - 0.80:+.3f} |" in report
+
+
+class TestCommandLine:
+    """``python scripts/evaluate_models.py`` drives ``main()``: it saves, reports and prints the run."""
+
+    def test_evaluates_saves_and_reports(self, run, small_config, monkeypatch, capsys):
+        monkeypatch.setattr(evaluate_module, "get_config", lambda: small_config)
+        monkeypatch.setattr(evaluate_module, "run_evaluation", lambda config: run)
+        assert evaluate_module.main([]) == 0
+        out = capsys.readouterr().out
+        assert out.startswith("Choosing thresholds from out-of-fold training predictions")
+        assert f"Recommended: {run.decision.recommended}" in out
+        assert "wrote reports/metrics/evaluation_run.json" in out and "wrote reports/model_evaluation_report.md" in out
+        assert (small_config.reports_dir / "model_evaluation_report.md").is_file()

@@ -385,3 +385,25 @@ def test_outputs_are_saved_and_the_saved_pipelines_reload(run, sample, small_con
     assert "test split was not read" in report
     assert "p (corrected)" in report and "Nadeau and Bengio" in report
     assert "No model is declared better here" in report
+
+
+class TestCommandLine:
+    """``python scripts/train_models.py`` drives ``main()``: it saves, reports and prints the run."""
+
+    def test_trains_saves_and_reports(self, run, small_config, monkeypatch, capsys):
+        monkeypatch.setattr(train_module, "get_config", lambda: small_config)
+        monkeypatch.setattr(train_module, "run_training", lambda config: run)
+        assert train_module.main([]) == 0
+        out = capsys.readouterr().out
+        assert out.startswith("Training 2 models")
+        for name in ("logistic_regression", "random_forest"):
+            assert f"{name}: selected " in out
+        assert "wrote reports/metrics/training_run.json" in out and "wrote reports/model_training_report.md" in out
+        assert (small_config.reports_dir / "model_training_report.md").is_file()
+
+    def test_package_flag_only_packages(self, monkeypatch):
+        import src.models.persistence as persistence
+
+        monkeypatch.setattr(persistence, "package_main", lambda: 7)
+        monkeypatch.setattr(train_module, "run_training", lambda config: pytest.fail("must not train"))
+        assert train_module.main(["--package"]) == 7
