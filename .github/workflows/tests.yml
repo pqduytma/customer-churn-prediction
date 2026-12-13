@@ -3,7 +3,7 @@
 #                  pinned), freeze the split, run the whole suite. The real-data
 #                  tests run here instead of skipping; the real-artifact tests skip
 #                  because no model is trained in this job.
-#   full-pipeline  manual or weekly: train -> evaluate -> package -> whole suite,
+#   full-pipeline  manual or weekly: train -> evaluate -> calibrate -> package -> whole suite,
 #                  so the packaged-artifact tests run too, and show how the
 #                  regenerated reports differ from the committed ones.
 name: tests
@@ -61,10 +61,11 @@ jobs:
         run: |
           python scripts/download_data.py
           python scripts/prepare_data.py
-      - name: Train, evaluate, package
+      - name: Train, evaluate, calibrate, package
         run: |
           python scripts/train_models.py
           python scripts/evaluate_models.py
+          python scripts/calibrate_model.py
           python scripts/package_model.py
       - name: Whole suite, including the packaged-artifact tests
         run: pytest --cov=src --cov-report=term-missing

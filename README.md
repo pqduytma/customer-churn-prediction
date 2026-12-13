@@ -9,12 +9,14 @@ IBM Telco Customer Churn dataset. The project covers the full workflow:
 - a frozen, leakage-audited train/test split;
 - cross-validated model selection and one held-out evaluation;
 - a verified model artifact;
+- calibrated churn probabilities and risk bands for the retention team;
 - a prediction API and command line for new customers.
 
 > **Status:** Milestones 1–7 approved. Milestone 8, the final audit, is done:
 > [`docs/milestone_8_audit_report.md`](docs/milestone_8_audit_report.md)
 > (PASS WITH OBSERVATIONS; its Medium and Low findings are fixed, §13–§14 of that report).
-> CI runs on GitHub Actions and passes (§13 below).
+> CI runs on GitHub Actions and passes (§13 below). After the audit, the scores were calibrated
+> into probabilities and grouped into risk bands ([calibration report](reports/calibration_report.md)).
 >
 > **Resuming work?** Read [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md) first.
 
@@ -49,6 +51,7 @@ IBM Telco Customer Churn dataset. The project covers the full workflow:
 | 6. Persistence and inference | one verified artifact (full pipeline + threshold + schema), `predict()` | [milestone 6](docs/milestone_6_report.md) |
 | 7. Testing and documentation | requirement-mapped tests, end-to-end integration test, this README | [milestone 7](docs/milestone_7_report.md) |
 | 8. Final audit and fixes | independent audit; input policy, provenance check, baselines, `churn_score`, CI, lock file, licence | [milestone 8](docs/milestone_8_audit_report.md) |
+| After M8: calibration and risk bands | sigmoid calibrator and four risk bands fixed on out-of-fold training scores; `churn_probability` and `risk_band` in every prediction | [calibration report](reports/calibration_report.md) |
 
 Principles the code follows everywhere:
 - Nothing is fitted on test data.
@@ -138,8 +141,12 @@ The model artifact also records the versions it was built with.
         src/models/evaluate.py: thresholds from out-of-fold TRAINING predictions
                                 ─► one pass over the test split ─► metrics, bootstrap CIs, baselines, decision
                                                               │ reports/metrics/evaluation_run.json (+ SHA-256 of each evaluated pipeline)
-        src/models/persistence.py: recommended pipeline + threshold + schema + input policy (no refit;
-                                refuses a pipeline whose SHA-256 differs from the evaluated one)
+        src/models/calibrate.py: sigmoid calibrator + risk bands from the same out-of-fold TRAINING scores
+                                ─► then one reporting pass over the test split (nothing fed back)
+                                                              │ reports/metrics/calibration_run.json
+        src/models/persistence.py: recommended pipeline + threshold + schema + input policy + calibrator
+                                + risk bands (no refit; refuses a pipeline or calibration that does not
+                                match the evaluated pipeline)
                                 ─► models/churn_model.joblib + churn_model.json (SHA-256)
                                                               │
         src/models/predict.py: load_model (verify hash ─► unpickle ─► validate)
@@ -153,7 +160,8 @@ used by the scripts, the notebooks and the tests.
 
 ```
 configs/config.yaml        paths, dataset URL + SHA-256, schema, seed, split, preprocessing,
-                           feature engineering, training grid, evaluation rule, inference
+                           feature engineering, training grid, evaluation rule, calibration and
+                           risk bands, inference
 src/                       the package (import as `src.…`)
   config.py                loads and validates configs/config.yaml
   data/load_data.py        loads the raw CSV as-is (blanks kept visible), file_sha256
@@ -170,6 +178,8 @@ src/                       the package (import as `src.…`)
   models/training_report.py  writes reports/model_training_report.md
   models/evaluate.py       out-of-fold thresholds, one test-set evaluation, bootstrap, figures
   models/evaluation_report.py  writes reports/model_evaluation_report.md
+  models/calibrate.py      out-of-fold calibrator and risk bands, one reporting pass on the test split
+  models/calibration_report.py  writes reports/calibration_report.md
   models/predict.py        load + verify + validate the artifact, input checks, predict, CLI
 scripts/                   one command per step (thin wrappers, see sections 7-11)
 notebooks/                 01 exploration, 02 preprocessing/EDA, 03 feature engineering (executed)
@@ -178,7 +188,7 @@ data/raw/, data/processed/ downloaded and derived data (git-ignored; split_manif
 models/                    fitted pipelines and the packaged artifact (git-ignored)
 reports/                   generated reports, figures and metric tables (committed)
 docs/                      milestone reports 1-7, the Milestone 8 audit and PROJECT_CONTEXT.md
-.github/workflows/         CI: tests on every push; full train -> package pipeline weekly/manual
+.github/workflows/         CI: tests on every push; full train -> calibrate -> package pipeline weekly/manual
 requirements.txt           version ranges;  requirements-lock.txt: exact versions used
 LICENSE                    MIT, for the code and docs (not the dataset)
 ```
@@ -310,27 +320,56 @@ Outputs:
 
 The run is deterministic: re-running gives byte-identical metric files.
 
+### Calibration and risk bands
+
+```powershell
+python scripts/calibrate_model.py
+```
+
+Same as `python -m src.models.calibrate`; needs the evaluation outputs. The
+model's score overstates churn (balanced class weights), so this step maps it
+onto a probability scale and groups customers into risk bands:
+
+1. It recomputes the **out-of-fold training scores** that chose the threshold
+   and checks they reproduce the evaluation record.
+2. It fits a **sigmoid** of the score's log-odds on them (Platt scaling, two
+   parameters). The map is strictly increasing, so the ranking, ROC-AUC, PR-AUC
+   and every `churn_prediction` stay exactly as evaluated. The uncalibrated
+   score and isotonic regression are measured too (cross-fitted), for comparison.
+3. It resolves the **risk bands** from `calibration.risk_bands`: Low below 10%,
+   Medium up to the decision threshold (0.50 on the score = 28.9% calibrated),
+   High up to 50%, Very high above. High and Very high are therefore exactly
+   the customers the model flags.
+4. Only then does it read the test split, a second time after Milestone 5, to
+   **report** how the fixed calibrator and bands hold. Nothing feeds back.
+
+Outputs: [`reports/calibration_report.md`](reports/calibration_report.md),
+`reports/metrics/calibration_run.json`, `calibration_comparison.csv`,
+`calibration_reliability.csv`, `risk_bands.csv`, and two figures.
+
 ## 10. Model persistence
 
 ```powershell
 python scripts/package_model.py
 ```
 
-Same as `python -m src.models.persistence` (or `python -m src.models.train --package`); needs the training and
-evaluation outputs. It **refits nothing**, and it refuses (`ProvenanceError`) a
+Same as `python -m src.models.persistence` (or `python -m src.models.train --package`); needs the training,
+evaluation and calibration outputs. It **refits nothing**, and it refuses (`ProvenanceError`) a
 `models/<model>.joblib` whose SHA-256 differs from the one the evaluation
-recorded, e.g. after re-training without re-evaluating. It bundles the
+recorded, e.g. after re-training without re-evaluating, and a calibration made
+for another pipeline, threshold or evaluation run. It bundles the
 recommended pipeline, exactly as evaluated, into one file:
 
 | File | Content |
 |---|---|
-| `models/churn_model.joblib` | the **complete** fitted `Pipeline` (imputers, scaler, one-hot encoder, any engineered features, classifier); the threshold (0.50) and where it came from; the training feature schema, known categories and numerical ranges; the input policy (`max_missing_features`, `numerical_limits`); 5 reference rows with their saved scores; the training-data fingerprint and package versions |
+| `models/churn_model.joblib` | the **complete** fitted `Pipeline` (imputers, scaler, one-hot encoder, any engineered features, classifier); the threshold (0.50) and where it came from; the training feature schema, known categories and numerical ranges; the input policy (`max_missing_features`, `numerical_limits`); the calibrator (slope, intercept) and the risk bands; 5 reference rows with their saved scores; the training-data fingerprint and package versions |
 | `models/churn_model.json` | the same metadata as text, the estimator parameters and the artifact's **SHA-256** |
 
 What is packaged is set in `inference:` in `configs/config.yaml`: `model:
 recommended` or a model name, `threshold: selected | recall_target | default_0.5`,
 and the input policy (`max_missing_features: 3`, `numerical_limits`). The
-bundle format is version 2; version-1 artifacts are refused, so re-package.
+bundle format is version 3 (it added the calibrator and the risk bands); older
+artifacts are refused, so re-package.
 
 `load_model()` works in three steps:
 1. It checks the SHA-256 **before unpickling** and refuses a mismatched file
@@ -338,8 +377,9 @@ bundle format is version 2; version-1 artifacts are refused, so re-package.
 2. It unpickles the file.
 3. It validates the model: the full pipeline is present and fitted, the
    classes are 0/1, the threshold is between 0 and 1, the schema equals the
-   config, the scikit-learn version matches, and the reference rows reproduce
-   their saved probabilities.
+   config, the calibrator is increasing and the bands start where the threshold
+   calibrates to, the scikit-learn version matches, and the reference rows
+   reproduce their saved scores.
 
 > **Security:** joblib files are pickles, and loading one can run arbitrary
 > code. Only load artifacts you built or got from a trusted source, and keep
@@ -355,16 +395,17 @@ passed through; `Churn` is ignored if present.
 python scripts/predict.py --input new_customers.csv --output predictions.csv
 ```
 
-Output of that command on the first 5 customers of the raw file, run in a
-fresh environment (§13):
+Output of that command on the first 5 customers of the raw file (the scores
+are the ones the fresh-environment run in §13 produced; the probability and
+band columns were added by the calibration):
 
 ```
-customerID,churn_score,churn_prediction,churn_label,threshold,imputed_features,unseen_categories,out_of_range_features
-7590-VHVEG,0.710275,1,Yes,0.500000,,,
-5575-GNVDE,0.106644,0,No,0.500000,,,
-3668-QPYBK,0.635145,1,Yes,0.500000,,,
-7795-CFOCW,0.087793,0,No,0.500000,,,
-9237-HQITU,0.848512,1,Yes,0.500000,,,
+customerID,churn_score,churn_probability,risk_band,churn_prediction,churn_label,threshold,imputed_features,unseen_categories,out_of_range_features
+7590-VHVEG,0.710275,0.522861,Very high,1,Yes,0.500000,,,
+5575-GNVDE,0.106644,0.037279,Low,0,No,0.500000,,,
+3668-QPYBK,0.635145,0.428694,High,1,Yes,0.500000,,,
+7795-CFOCW,0.087793,0.029610,Low,0,No,0.500000,,,
+9237-HQITU,0.848512,0.732124,Very high,1,Yes,0.500000,,,
 ```
 
 From Python:
@@ -381,13 +422,22 @@ predict_one({
     "PaperlessBilling": "Yes", "PaymentMethod": "Electronic check",
     "MonthlyCharges": 85.5, "TotalCharges": "427.5",
 }, model)
-# {'churn_score': 0.8408763676233161, 'churn_prediction': 1, 'churn_label': 'Yes',
-#  'threshold': 0.5, 'imputed_features': '', 'unseen_categories': '', 'out_of_range_features': ''}
+# {'churn_score': 0.8408763676233161, 'churn_probability': 0.7193080631458515, 'risk_band': 'Very high',
+#  'churn_prediction': 1, 'churn_label': 'Yes', 'threshold': 0.5,
+#  'imputed_features': '', 'unseen_categories': '', 'out_of_range_features': ''}
 ```
 
-`churn_score` ranks customers by churn risk. It is **not a calibrated
-probability**: balanced class weights push it up (on the test set the mean
-score is 0.40 while 26.5% churned), so do not read 0.6 as "60% will churn".
+Three outputs, three uses:
+
+| Column | What it is | Use it to |
+|---|---|---|
+| `churn_score` | the model's raw score; balanced class weights push it up (test mean 0.40 while 26.5% churned) | rank customers; `churn_prediction` is `churn_score >= threshold` |
+| `churn_probability` | the score calibrated on out-of-fold training scores (test mean 26.9% while 26.5% churned) | read as "about this many in 100 such customers churn"; sum it to size a group |
+| `risk_band` | Low (< 10%), Medium (to 28.9%), High (to 50%), Very high (≥ 50%) | plan outreach; High and Very high are exactly the flagged customers |
+
+On the test set the four bands hold 37%, 23%, 18% and 22% of customers, with
+churn rates of 3.6%, 18.5%, 35.2% and 66.0%. A `threshold` override changes
+`churn_prediction` only; the bands keep the packaged threshold.
 
 `predict()` takes a DataFrame or a list of dicts and returns one row per
 customer. Input is handled like this:
@@ -438,6 +488,13 @@ In business terms, at the selected threshold the model flags 568 of 1,409
 customers. It catches 79% of the churners, and about half of the flagged
 customers really churn.
 
+**Calibration (after the audit, [report](reports/calibration_report.md)).**
+Calibrated on out-of-fold training scores, the probabilities hold on the test
+set: mean predicted 26.9% against 26.5% observed (uncalibrated score: 40.2%),
+expected calibration error 0.021 (uncalibrated: 0.136), Brier score 0.136
+(0.160), ROC-AUC unchanged at 0.843. In all 10 equal-size test bins the
+predicted rate lies inside the 95% interval of the observed one.
+
 ## 13. Testing
 
 ```powershell
@@ -452,7 +509,7 @@ pytest --cov=src --cov-report=term-missing
 pytest -m integration
 ```
 
-**Latest result (2026-12-08, after the Milestone 8 fixes):** **434 passed, 0 failed, 0 skipped** in 249 s, with **96% line coverage** of `src/` (14 of them are the integration tests; `pytest -m integration` took 32 s in Milestone 7).
+**Latest local result (2026-12-13, after adding calibration and risk bands):** **523 passed, 0 failed, 0 skipped** in 470 s, with **96% line coverage** of `src/` (16 of them are the integration tests). After the Milestone 8 fixes it was 434 passed in 249 s. The CI results below predate the calibration.
 
 **Continuous integration** ([`.github/workflows/tests.yml`](.github/workflows/tests.yml), Ubuntu,
 Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
@@ -517,6 +574,9 @@ All committed under `reports/` and regenerated by the command shown.
 | [`reports/model_evaluation_report.md`](reports/model_evaluation_report.md) | `scripts/evaluate_models.py` | thresholds, test metrics, intervals, decision, business interpretation |
 | `reports/metrics/model_comparison.csv`, `test_bootstrap_ci.csv`, `test_paired_differences.csv`, `oof_threshold_curves.csv`, `evaluation_run.json` | `scripts/evaluate_models.py` | test metrics per threshold, bootstrap intervals, paired differences, out-of-fold threshold curves, run record |
 | `reports/figures/confusion_matrix.png`, `roc_curve.png`, `precision_recall_curve.png`, `threshold_analysis.png` | `scripts/evaluate_models.py` | evaluation figures |
+| [`reports/calibration_report.md`](reports/calibration_report.md) | `scripts/calibrate_model.py` | calibrator, method comparison, reliability, risk bands, limitations |
+| `reports/metrics/calibration_comparison.csv`, `calibration_reliability.csv`, `risk_bands.csv`, `calibration_run.json` | `scripts/calibrate_model.py` | calibration metrics per method and split, reliability bins, band tables, run record |
+| `reports/figures/calibration_reliability.png`, `risk_bands.png` | `scripts/calibrate_model.py` | reliability diagram, churn rate per band |
 | `reports/figures/01_*.png` | `notebooks/01_data_exploration.ipynb` | raw distributions and target |
 | `reports/figures/02_*.png` | `notebooks/02_data_preprocessing.ipynb` | EDA on the training split (14 figures) |
 | `reports/figures/03_*.png` | `notebooks/03_feature_engineering.ipynb` | engineered-feature churn rates |
@@ -541,8 +601,11 @@ Not committed:
   at the month they left. The data has no time dimension, so the model cannot
   be validated on a later period, and performance on another customer base is
   unknown.
-- **Uncalibrated scores.** Balanced class weights push scores up.
-  `churn_score` ranks customers but is not a churn frequency.
+- **Calibration is tied to this churn rate.** `churn_probability` is
+  calibrated to a population where 26.5% churn; if that rate or the customer
+  mix changes, recalibrate on recent customers (two parameters). The test split
+  has now been read twice (evaluation, then calibration report), although no
+  choice depends on the second read.
 - **Weak model preference.** RF and LR are practically equivalent (§12).
 - **Moderate precision.** About half of the flagged customers do not churn.
   That is acceptable only if a retention offer is cheap compared with a lost
@@ -557,8 +620,6 @@ Not committed:
 
 ## 16. Future improvements
 
-- Calibrate probabilities (e.g. `CalibratedClassifierCV` on the training split)
-  and re-evaluate, then express scores as risk bands.
 - Choose the threshold from a retention cost/benefit model instead of maximum F1.
 - Add gradient boosting (XGBoost, LightGBM, or scikit-learn's `HistGradientBoostingClassifier`) as a third candidate.
 - Add explanations per prediction (e.g. SHAP or permutation importance) for the

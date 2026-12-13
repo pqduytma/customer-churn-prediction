@@ -1,7 +1,13 @@
 """Shared fixtures: the real schema from configs/config.yaml and a small, valid raw frame."""
 from __future__ import annotations
 
-import pandas as pd
+import matplotlib
+
+# Tests only save figures to files. The non-interactive backend needs no display and no Tk, whose
+# interpreter intermittently failed on Windows when many figures were created in one session.
+matplotlib.use("Agg")
+
+import pandas as pd  # noqa: E402
 import pytest
 
 from src.config import ProjectConfig, SchemaConfig, get_config

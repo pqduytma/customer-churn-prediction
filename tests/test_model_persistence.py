@@ -46,7 +46,18 @@ from src.models.persistence import (
     package_selected_model,
     save_model,
 )
+from src.models.calibrate import resolve_risk_bands
 from src.models.train import Candidate, build_model_pipeline
+
+# A fixed, increasing calibrator for the synthetic bundles: threshold 0.5 calibrates to sigmoid(-0.5) = 0.378,
+# which falls between the configured band starts 0.10 and 0.50.
+CALIBRATION = {"method": "sigmoid", "slope": 1.0, "intercept": -0.5, "clip_epsilon": 1e-6}
+
+
+def _calibration(config, threshold: float) -> dict:
+    """Keyword arguments for build_model_bundle: the test calibrator and the bands resolved for ``threshold``."""
+    return {"calibration": dict(CALIBRATION),
+            "risk_bands": resolve_risk_bands(config.calibration.risk_bands, CALIBRATION, threshold)}
 
 LEVELS = {
     "gender": ["Female", "Male"],
@@ -101,7 +112,7 @@ def bundle(request, config, training_data):
     model, engineer = request.param
     pipeline = _fit(config, model, engineer, X, y)
     return build_model_bundle(pipeline, model_name=model, threshold=0.5, X_train=X, config=config, train_ids=ids,
-                              threshold_source={"setting": "selected", "policy": "test"})
+                              threshold_source={"setting": "selected", "policy": "test"}, **_calibration(config, 0.5))
 
 
 @pytest.fixture
@@ -206,7 +217,7 @@ class TestBundle:
         with pytest.raises(ValueError, match="configured features"):
             build_model_bundle(pipeline, model_name="rf", threshold=0.5, X_train=X[X.columns[::-1]],
                                config=replace(config, schema=replace(config.schema,
-                                              numerical_features=("tenure",))))
+                                              numerical_features=("tenure",))), **_calibration(config, 0.5))
 
     def test_metadata_is_json_and_has_no_pickled_objects(self, bundle):
         metadata = model_metadata(bundle)
@@ -343,6 +354,18 @@ class TestValidateModel:
             (lambda b: {**b, "input_policy": {**b["input_policy"], "max_missing_features": 99}},
              "max_missing_features"),
             (lambda b: {**b, "input_policy": {**b["input_policy"], "numerical_limits": {}}}, "numerical_limits"),
+            (lambda b: {**b, "format_version": 2}, "unsupported format"),
+            (lambda b: {k: v for k, v in b.items() if k != "calibration"}, "missing keys"),
+            (lambda b: {**b, "calibration": {**b["calibration"], "method": "isotonic"}}, "calibration.method"),
+            (lambda b: {**b, "calibration": {**b["calibration"], "slope": -1.0}}, "slope > 0"),
+            (lambda b: {**b, "calibration": {**b["calibration"], "intercept": float("nan")}}, "finite intercept"),
+            (lambda b: {**b, "calibration": {**b["calibration"], "clip_epsilon": 0.7}}, "clip_epsilon"),
+            (lambda b: {**b, "risk_bands": b["risk_bands"][:1]}, "at least two bands"),
+            (lambda b: {**b, "risk_bands": b["risk_bands"][::-1]}, "strictly increasing"),
+            (lambda b: {**b, "risk_bands": [{**r, "name": "Same"} for r in b["risk_bands"]]}, "unique"),
+            (lambda b: {**b, "threshold": 0.6}, "calibrates to"),
+            (lambda b: {**b, "risk_bands": [{**r, "edge": "decision_threshold"} for r in b["risk_bands"]]},
+             "at most one"),
         ],
     )
     def test_rejects_broken_bundles(self, bundle, config, mutate, message):
@@ -608,7 +631,83 @@ class TestUnseenCategories:
         assert (encoded[payment] == 0).all(axis=None)
 
 
+class TestCalibratedOutput:
+    """churn_probability and risk_band (calibration after Milestone 8)."""
+
+    @pytest.fixture
+    def scored(self, bundle, training_data):
+        X, _, ids = training_data
+        return predict(X.assign(customerID=ids), bundle)
+
+    def test_probability_is_the_calibrated_score(self, scored):
+        expected = predict_module.apply_calibration(CALIBRATION, scored["churn_score"])
+        np.testing.assert_allclose(scored["churn_probability"], expected, rtol=0, atol=1e-15)
+        assert scored["churn_probability"].between(0, 1, inclusive="neither").all()
+
+    def test_calibration_keeps_the_ranking(self, scored):
+        order = np.argsort(scored["churn_score"].to_numpy(), kind="stable")
+        assert (np.diff(scored["churn_probability"].to_numpy()[order]) >= 0).all()
+
+    def test_decision_band_and_above_are_exactly_the_flagged_customers(self, scored, bundle):
+        names = [b["name"] for b in bundle["risk_bands"]]
+        edge = next(i for i, b in enumerate(bundle["risk_bands"]) if b["edge"] == "decision_threshold")
+        high_or_above = scored["risk_band"].isin(names[edge:])
+        assert (high_or_above == (scored["churn_prediction"] == 1)).all()
+        assert scored["risk_band"].isin(names).all()
+
+    def test_bands_follow_the_calibrated_probability(self, scored, bundle):
+        starts = {b["name"]: b["from_probability"] for b in bundle["risk_bands"]}
+        assert (scored["churn_probability"] >= scored["risk_band"].map(starts) - 1e-12).all()
+
+    def test_a_threshold_override_changes_the_prediction_not_the_bands(self, bundle, training_data):
+        X, _, ids = training_data
+        default = predict(X.assign(customerID=ids), bundle)
+        strict = predict(X.assign(customerID=ids), bundle, threshold=0.9)
+        pd.testing.assert_series_equal(default["risk_band"], strict["risk_band"])
+        assert strict["churn_prediction"].sum() <= default["churn_prediction"].sum()
+
+    def test_the_cli_reports_the_band_counts(self, saved, customer, tmp_path, capsys):
+        source = tmp_path / "new.csv"
+        pd.DataFrame([customer]).to_csv(source, index=False)
+        assert predict_main(["--input", str(source), "--model", str(saved)]) == 0
+        assert "risk bands: Low " in capsys.readouterr().err
+
+
+class TestAssignRiskBands:
+    BANDS = [{"name": "Low", "from_probability": 0.0, "edge": "fixed"},
+             {"name": "Medium", "from_probability": 0.1, "edge": "fixed"},
+             {"name": "High", "from_probability": 0.3, "edge": "decision_threshold"},
+             {"name": "Very high", "from_probability": 0.5, "edge": "fixed"}]
+
+    def test_band_starts_are_inclusive(self):
+        names = predict_module.assign_risk_bands([0.1, 0.2, 0.6, 0.9], [0.0, 0.1, 0.3, 0.5], self.BANDS, 0.6)
+        assert list(names) == ["Low", "Medium", "High", "Very high"]
+
+    def test_the_decision_edge_is_decided_on_the_score(self):
+        # Probabilities that round to the wrong side of 0.3 still follow score >= threshold.
+        names = predict_module.assign_risk_bands([0.6, 0.5999], [0.2999999, 0.3000001], self.BANDS, 0.6)
+        assert list(names) == ["High", "Medium"]
+
+    def test_without_a_decision_edge_only_the_probability_counts(self):
+        fixed = [{**b, "edge": "fixed"} for b in self.BANDS]
+        assert list(predict_module.assign_risk_bands([0.99, 0.01], [0.2, 0.35], fixed, 0.5)) == ["Medium", "High"]
+
+
 # --------------------------------------------------------------------------- packaging and CLI
+
+
+def write_calibration_record(project, name: str, setting: str, threshold: float) -> dict:
+    """A calibration record for one evaluated model, as scripts/calibrate_model.py writes it."""
+    metrics = project.reports_dir / "metrics"
+    record = {
+        "model": {"name": name, "pipeline_sha256": predict_module.file_sha256(project.models_dir / f"{name}.joblib"),
+                  "threshold_setting": setting, "threshold": threshold,
+                  "evaluation_record_sha256": predict_module.file_sha256(metrics / "evaluation_run.json")},
+        "calibrator": {**CALIBRATION, "fitted_on": "test fixture"},
+        "risk_bands": resolve_risk_bands(project.calibration.risk_bands, CALIBRATION, threshold),
+    }
+    (metrics / "calibration_run.json").write_text(json.dumps(record), encoding="utf-8")
+    return record
 
 
 class TestPackageSelectedModel:
@@ -635,6 +734,7 @@ class TestPackageSelectedModel:
             },
         }
         (local.reports_dir / "metrics" / "evaluation_run.json").write_text(json.dumps(record), encoding="utf-8")
+        write_calibration_record(local, "random_forest", "selected", 0.42)
         return local
 
     def test_packages_the_recommended_model_with_its_threshold(self, project, training_data):
@@ -652,6 +752,7 @@ class TestPackageSelectedModel:
         X, _, ids = training_data
         chosen = replace(project, inference=replace(project.inference, model="logistic_regression",
                                                     threshold="default_0.5"))
+        write_calibration_record(chosen, "logistic_regression", "default_0.5", 0.5)
         bundle = load_model(package_selected_model(chosen, X, ids)["model"], chosen)
         assert bundle["model_name"] == "logistic_regression"
         assert bundle["threshold"] == 0.5
@@ -689,6 +790,35 @@ class TestPackageSelectedModel:
         path.write_text(json.dumps(record), encoding="utf-8")
         with pytest.raises(ProvenanceError, match="no pipeline_sha256"):
             package_selected_model(project, *training_data[::2])
+
+    def test_packages_the_calibrator_and_bands_of_the_calibration_record(self, project, training_data):
+        X, _, ids = training_data
+        bundle = load_model(package_selected_model(project, X, ids)["model"], project)
+        record = json.loads((project.reports_dir / "metrics" / "calibration_run.json").read_text(encoding="utf-8"))
+        assert {k: bundle["calibration"][k] for k in ("method", "slope", "intercept")} == \
+            {k: record["calibrator"][k] for k in ("method", "slope", "intercept")}
+        assert bundle["calibration"]["calibration_record"].endswith("calibration_run.json")
+        assert bundle["risk_bands"] == record["risk_bands"]
+        sidecar = json.loads(metadata_path(project.models_dir / "churn_model.joblib").read_text(encoding="utf-8"))
+        assert sidecar["format_version"] == 3 and sidecar["risk_bands"] == record["risk_bands"]
+
+    def test_needs_the_calibration_record(self, project, training_data):
+        (project.reports_dir / "metrics" / "calibration_run.json").unlink()
+        with pytest.raises(FileNotFoundError, match="calibrate_model.py"):
+            package_selected_model(project, *training_data[::2])
+
+    @pytest.mark.parametrize("change", [
+        {"threshold": 0.5}, {"threshold_setting": "recall_target"}, {"name": "logistic_regression"},
+        {"pipeline_sha256": "0" * 64}, {"evaluation_record_sha256": "0" * 64},
+    ], ids=["threshold", "setting", "model", "pipeline", "evaluation_run"])
+    def test_refuses_a_calibration_made_for_something_else(self, project, training_data, change):
+        path = project.reports_dir / "metrics" / "calibration_run.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["model"].update(change)
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with pytest.raises(ProvenanceError, match="calibrate_model.py"):
+            package_selected_model(project, *training_data[::2])
+        assert not (project.models_dir / "churn_model.joblib").exists()
 
     def test_needs_the_evaluation_record(self, project, training_data):
         (project.reports_dir / "metrics" / "evaluation_run.json").unlink()
@@ -756,3 +886,24 @@ class TestRealArtifact:
         result = predict(X.assign(customerID=ids), real_bundle)
         np.testing.assert_allclose(result["churn_score"], source.predict_proba(X)[:, 1], rtol=0, atol=1e-12)
         assert (result["imputed_features"] == "").all() and (result["unseen_categories"] == "").all()
+
+    def test_carries_the_calibration_record(self, real_bundle, config):
+        path = config.reports_dir / "metrics" / "calibration_run.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        assert record["model"]["name"] == real_bundle["model_name"]
+        assert record["model"]["threshold"] == real_bundle["threshold"]
+        for key in ("method", "slope", "intercept"):
+            assert real_bundle["calibration"][key] == record["calibrator"][key]
+        assert real_bundle["risk_bands"] == record["risk_bands"]
+        assert real_bundle["calibration"]["calibration_record_sha256"] == predict_module.file_sha256(path)
+
+    def test_bands_match_the_flags_on_the_training_customers(self, real_bundle, config):
+        from src.data.prepare_data import load_split
+        try:
+            X, _, ids = load_split("train", config)
+        except FileNotFoundError:
+            pytest.skip("training split not prepared")
+        result = predict(X.assign(customerID=ids), real_bundle)
+        names = [b["name"] for b in real_bundle["risk_bands"]]
+        edge = next(i for i, b in enumerate(real_bundle["risk_bands"]) if b["edge"] == "decision_threshold")
+        assert (result["risk_band"].isin(names[edge:]) == (result["churn_prediction"] == 1)).all()

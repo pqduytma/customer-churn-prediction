@@ -1,0 +1,292 @@
+{
+  "random_seed": 42,
+  "order_of_operations": [
+    "resolved the evaluated random_forest pipeline (threshold 0.50)",
+    "recomputed out-of-fold training scores; they reproduce the evaluation record",
+    "measured sigmoid, uncalibrated, isotonic by cross-fitting on the out-of-fold scores",
+    "calibrator and risk bands fixed from training data",
+    "loaded test split (second read, after Milestone 5; nothing below changes the calibrator or the bands)",
+    "test calibration, reliability and risk bands computed"
+  ],
+  "model": {
+    "name": "random_forest",
+    "pipeline_sha256": "a42f27faa1b377c8948a528785fbf9e61a4ed04f847f20cd78c4a4cf8fa8f24f",
+    "threshold_setting": "selected",
+    "threshold": 0.5,
+    "evaluation_record": "reports/metrics/evaluation_run.json",
+    "evaluation_record_sha256": "058f6bc90dcc8a67925b3ac4d8c364b6b8970daa72c14bdbd821e83817a65c71"
+  },
+  "data": {
+    "calibration": {
+      "split": "train",
+      "rows": 5634,
+      "churned": 1495,
+      "customer_ids_sha256": "a553196dd46b672f6344867707144fbf56a8abe14b338a225662c7208a1450dd",
+      "scores": "out-of-fold predict_proba, recomputed as in the evaluation",
+      "out_of_fold_check": {
+        "reproduced": true,
+        "compared": [
+          "tp",
+          "fp",
+          "fn",
+          "tn",
+          "roc_auc",
+          "average_precision"
+        ],
+        "roc_auc": 0.8463426853302585,
+        "average_precision": 0.656911347750791
+      }
+    },
+    "report": {
+      "split": "test",
+      "rows": 1409,
+      "churned": 374,
+      "customer_ids_sha256": "1ad8aefb7e34776a78d76765d2465c630a41b3813b1d7d96d0d1b03d049776f6"
+    }
+  },
+  "settings": {
+    "method": "sigmoid",
+    "compare_methods": [
+      "uncalibrated",
+      "isotonic"
+    ],
+    "cross_fitting": "stratified 5-fold on the out-of-fold scores",
+    "reliability_bins": 10,
+    "interval": "Wilson, 95%"
+  },
+  "calibrator": {
+    "method": "sigmoid",
+    "slope": 1.1060910858845734,
+    "intercept": -0.9003477454448747,
+    "clip_epsilon": 1e-06,
+    "fitted_on": "out-of-fold scores of the training split (5,634 rows, stratified 5-fold, seed 42)"
+  },
+  "risk_bands": [
+    {
+      "name": "Low",
+      "from_probability": 0.0,
+      "edge": "fixed"
+    },
+    {
+      "name": "Medium",
+      "from_probability": 0.1,
+      "edge": "fixed"
+    },
+    {
+      "name": "High",
+      "from_probability": 0.2889790408217365,
+      "edge": "decision_threshold"
+    },
+    {
+      "name": "Very high",
+      "from_probability": 0.5,
+      "edge": "fixed"
+    }
+  ],
+  "methods": [
+    {
+      "split": "train_cross_fitted",
+      "method": "sigmoid",
+      "brier": 0.13489470423806493,
+      "log_loss": 0.4153677728934161,
+      "ece": 0.0073386592893578476,
+      "max_calibration_error": 0.01791531447392497,
+      "mean_predicted": 0.26538836655949827,
+      "observed_rate": 0.2653532126375577,
+      "roc_auc": 0.8460715067782516,
+      "average_precision": 0.6565573112358769
+    },
+    {
+      "split": "train_cross_fitted",
+      "method": "uncalibrated",
+      "brier": 0.1574821795268917,
+      "log_loss": 0.47307185955409287,
+      "ece": 0.13373180675911747,
+      "max_calibration_error": 0.2181697309348894,
+      "mean_predicted": 0.3990850193966751,
+      "observed_rate": 0.2653532126375577,
+      "roc_auc": 0.8463426853302585,
+      "average_precision": 0.656911347750791
+    },
+    {
+      "split": "train_cross_fitted",
+      "method": "isotonic",
+      "brier": 0.13609500316342438,
+      "log_loss": 0.4232975721888442,
+      "ece": 0.007180137386542686,
+      "max_calibration_error": 0.02585388038272629,
+      "mean_predicted": 0.26541273233810153,
+      "observed_rate": 0.2653532126375577,
+      "roc_auc": 0.8422941576213212,
+      "average_precision": 0.6434072653685465
+    },
+    {
+      "split": "test",
+      "method": "sigmoid",
+      "brier": 0.13647874015845354,
+      "log_loss": 0.4187477107456759,
+      "ece": 0.020506175995155616,
+      "max_calibration_error": 0.07662120227559044,
+      "mean_predicted": 0.26906948454452967,
+      "observed_rate": 0.2654364797728886,
+      "roc_auc": 0.8432728822754398,
+      "average_precision": 0.6502477051485032
+    },
+    {
+      "split": "test",
+      "method": "uncalibrated",
+      "brier": 0.16028310352283848,
+      "log_loss": 0.47875112441370604,
+      "ece": 0.13620864252869888,
+      "max_calibration_error": 0.2759597475164772,
+      "mean_predicted": 0.4016451223015874,
+      "observed_rate": 0.2654364797728886,
+      "roc_auc": 0.8432728822754398,
+      "average_precision": 0.6502477051485032
+    },
+    {
+      "split": "test",
+      "method": "isotonic",
+      "brier": 0.13686822996094183,
+      "log_loss": 0.42149341256155765,
+      "ece": 0.014388979380038644,
+      "max_calibration_error": 0.0403573924557927,
+      "mean_predicted": 0.2700574969459289,
+      "observed_rate": 0.2654364797728886,
+      "roc_auc": 0.8419476090831589,
+      "average_precision": 0.6307106692413642
+    }
+  ],
+  "risk_band_tables": [
+    {
+      "split": "train_cross_fitted",
+      "band": "Low",
+      "from_probability": 0.0,
+      "to_probability": 0.1,
+      "n": 2058,
+      "share": 0.3652822151224707,
+      "churners": 83,
+      "share_of_all_churners": 0.05551839464882943,
+      "churn_rate": 0.04033041788143829,
+      "ci_low": 0.03265200119402445,
+      "ci_high": 0.04972167409225964,
+      "mean_predicted": 0.03614838959356691
+    },
+    {
+      "split": "train_cross_fitted",
+      "band": "Medium",
+      "from_probability": 0.1,
+      "to_probability": 0.2889790408217365,
+      "n": 1388,
+      "share": 0.2463613773517927,
+      "churners": 240,
+      "share_of_all_churners": 0.1605351170568562,
+      "churn_rate": 0.1729106628242075,
+      "ci_low": 0.15392555737642927,
+      "ci_high": 0.19370129031831645,
+      "mean_predicted": 0.18110778563449859
+    },
+    {
+      "split": "train_cross_fitted",
+      "band": "High",
+      "from_probability": 0.2889790408217365,
+      "to_probability": 0.5,
+      "n": 967,
+      "share": 0.1716364927227547,
+      "churners": 366,
+      "share_of_all_churners": 0.24481605351170568,
+      "churn_rate": 0.3784901758014478,
+      "ci_low": 0.3484583739035031,
+      "ci_high": 0.40948356618889836,
+      "mean_predicted": 0.385044972849631
+    },
+    {
+      "split": "train_cross_fitted",
+      "band": "Very high",
+      "from_probability": 0.5,
+      "to_probability": 1.0,
+      "n": 1221,
+      "share": 0.2167199148029819,
+      "churners": 806,
+      "share_of_all_churners": 0.5391304347826087,
+      "churn_rate": 0.6601146601146601,
+      "ci_low": 0.6330809905002932,
+      "ci_high": 0.6861439975046555,
+      "mean_predicted": 0.6528161967292182
+    },
+    {
+      "split": "test",
+      "band": "Low",
+      "from_probability": 0.0,
+      "to_probability": 0.1,
+      "n": 522,
+      "share": 0.37047551454932576,
+      "churners": 19,
+      "share_of_all_churners": 0.05080213903743316,
+      "churn_rate": 0.03639846743295019,
+      "ci_low": 0.02342383884470136,
+      "ci_high": 0.05614664408095472,
+      "mean_predicted": 0.03658041870621155
+    },
+    {
+      "split": "test",
+      "band": "Medium",
+      "from_probability": 0.1,
+      "to_probability": 0.2889790408217365,
+      "n": 319,
+      "share": 0.2264017033356991,
+      "churners": 59,
+      "share_of_all_churners": 0.15775401069518716,
+      "churn_rate": 0.18495297805642633,
+      "ci_low": 0.14618396289386054,
+      "ci_high": 0.23121942038215415,
+      "mean_predicted": 0.17549898977442857
+    },
+    {
+      "split": "test",
+      "band": "High",
+      "from_probability": 0.2889790408217365,
+      "to_probability": 0.5,
+      "n": 256,
+      "share": 0.1816891412349184,
+      "churners": 90,
+      "share_of_all_churners": 0.24064171122994651,
+      "churn_rate": 0.3515625,
+      "ci_low": 0.295661910800322,
+      "ci_high": 0.41185204657610863,
+      "mean_predicted": 0.3888997630574125
+    },
+    {
+      "split": "test",
+      "band": "Very high",
+      "from_probability": 0.5,
+      "to_probability": 1.0,
+      "n": 312,
+      "share": 0.22143364088005676,
+      "churners": 206,
+      "share_of_all_churners": 0.5508021390374331,
+      "churn_rate": 0.6602564102564102,
+      "ci_low": 0.606037858070573,
+      "ci_high": 0.7105766876365847,
+      "mean_predicted": 0.655389128454678
+    }
+  ],
+  "band_threshold_consistency": {
+    "train_cross_fitted": {
+      "flagged": 2188,
+      "in_decision_band_or_above": 2188,
+      "disagreements": 0
+    },
+    "test": {
+      "flagged": 568,
+      "in_decision_band_or_above": 568,
+      "disagreements": 0
+    }
+  },
+  "environment": {
+    "python": "3.12.10",
+    "scikit-learn": "1.7.2",
+    "numpy": "2.5.5",
+    "pandas": "2.3.3"
+  }
+}

@@ -183,6 +183,39 @@ evaluation:
   #                   i.e. the churn rate of the customer's contract type.
   baselines: [majority_class, contract_only]
 
+calibration:
+  # Turn the packaged model's score into a churn probability, then into risk bands
+  # (src/models/calibrate.py). Everything below is fixed on the TRAINING split:
+  # the calibrator is fitted on the same out-of-fold scores that chose the
+  # threshold, so no test label shapes it. The test split is then read once more,
+  # only to report how well the fixed calibration holds.
+  #
+  # sigmoid: logistic regression of the outcome on the log-odds of the score
+  # (Platt scaling, 2 parameters). It is strictly increasing, so the ranking,
+  # ROC-AUC, PR-AUC and every churn_prediction stay exactly as evaluated. It is
+  # the only method that can be packaged.
+  method: sigmoid
+  # Reported next to the packaged method for comparison, never packaged:
+  # uncalibrated = the raw score; isotonic = a step function (more flexible, but
+  # it creates ties, so it can change the ranking).
+  compare_methods: [uncalibrated, isotonic]
+  # Each method is measured honestly by cross-fitting on the out-of-fold scores:
+  # fitted on 4 folds' scores, scored on the 5th.
+  cv:
+    n_splits: 5
+    n_repeats: 1
+  # Equal-count bins for the reliability table and the expected calibration error.
+  reliability_bins: 10
+  # Risk bands on the calibrated probability, lowest first. `from` is where a band
+  # starts. `decision_threshold` = the packaged threshold mapped onto the
+  # probability scale, so "High" and "Very high" together are exactly the
+  # customers with churn_prediction = 1. 0.50 = more likely to churn than not.
+  risk_bands:
+    - {name: Low, from: 0.0}
+    - {name: Medium, from: 0.10}
+    - {name: High, from: decision_threshold}
+    - {name: Very high, from: 0.50}
+
 inference:
   # Milestone 6: the deployable model (src/models/train.py packages it,
   # src/models/predict.py loads it). One joblib file holds the COMPLETE fitted

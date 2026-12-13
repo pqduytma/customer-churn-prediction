@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-09, after the Milestone 8 fixes, the first push to GitHub and the first CI runs. Milestone 8 awaits approval.*
+*Last updated: 2026-12-13, after adding calibration and risk bands (post-audit improvement 1, not yet committed). Milestone 8 awaits approval.*
 
 ---
 
@@ -39,6 +39,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 6. Model persistence and inference | approved | `59272f6` | `docs/milestone_6_report.md` |
 | 7. Automated testing and documentation | approved | `c7269e8` | `docs/milestone_7_report.md`, `README.md` |
 | 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed (`35dea4c`), Low findings fixed (`e7e00a7`), L9 closed by owner decision (`1db719b`); awaiting approval | `35dea4c` | `docs/milestone_8_audit_report.md` |
+| After M8, improvement 1: calibration and risk bands | done, not yet committed or reviewed by the owner | – | `reports/calibration_report.md` |
 
 Other commits:
 - `3e25d2f` added this file;
@@ -48,8 +49,8 @@ Other commits:
 - `7759e08` and `3e9b053` updated the cited hashes after the two history rewrites (§10, Housekeeping);
 - `826d95d` moved CI to `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
 
-Test suite after the Milestone 8 fixes: **434 passed, 0 failed, 0 skipped** in 249 s locally, 96% line coverage of `src/`. After Milestone 7: 357 passed, 96%.
-On GitHub Actions (Ubuntu, Python 3.12, `requirements-lock.txt`), 2026-12-09:
+Test suite after adding calibration (2026-12-13): **523 passed, 0 failed, 0 skipped** in 470 s locally, 96% line coverage of `src/`. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
+On GitHub Actions (Ubuntu, Python 3.12, `requirements-lock.txt`), 2026-12-09, before the calibration was added:
 - `tests` job, every push: 432 passed, 2 skipped, 96.32% coverage. The 2 skips are the
   packaged-artifact tests, because this job trains no model.
 - `full-pipeline` job, run by hand three times: 48190408824 (v4/v5 actions, `3e9b053`),
@@ -85,6 +86,12 @@ Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `5440b4d`.
    data and on the real training customers; raw-row inference reproduces the evaluation exactly.
    +7 targeted unit tests; README rewritten (16 sections, dataset attribution). All README commands
    were re-run in a fresh environment: every regenerated output byte-identical except fit times.
+8. **Audit:** PASS WITH OBSERVATIONS; every Medium and Low finding fixed or closed (§10).
+9. **Calibration and risk bands (after M8):** a sigmoid of the score's log-odds, fitted on the same
+   out-of-fold training scores that chose the threshold, turns `churn_score` into `churn_probability`
+   (test: mean 26.9% vs 26.5% observed; ECE 0.136 -> 0.021; ROC-AUC unchanged). Four risk bands
+   (Low < 10%, Medium to 28.9% = the calibrated threshold, High to 50%, Very high) hold on the test
+   set at 3.6% / 18.5% / 35.2% / 66.0% churn. Bundle format v3.
 
 ## 3. Location and environment
 
@@ -172,6 +179,7 @@ Notebook 03 takes a few minutes because it runs cross-validation.
 configs/config.yaml            single source of truth: paths, URL + SHA-256, schema/roles, seed,
                                split, preprocessing, feature_engineering, training (grids, CV,
                                selection rule), evaluation (threshold policy, bootstrap, decision rule),
+                               calibration (method, comparisons, cross-fitting, bins, risk bands),
                                inference (artifact name, model, threshold, reference rows)
 pyproject.toml                 package `src` (editable install); pytest settings and `integration` marker
 src/config.py                  load_config / get_config -> frozen ProjectConfig (validated)
@@ -188,24 +196,30 @@ src/models/train.py            candidate_grid, build_model_pipeline, cross_valid
                                paired_differences (+ corrected_resampled_t_test), run_training,
                                save_training_outputs, main (--package delegates to persistence)
 src/models/persistence.py      M6/M8: build_model_bundle, save_model, model_metadata, package_selected_model,
+                               resolve_evaluated_model (provenance-checked), read/check_calibration_record,
                                ProvenanceError, package_main
+src/models/calibrate.py        after M8: fit_sigmoid, cross_fitted_probabilities, calibration_metrics,
+                               reliability_table, wilson_interval, resolve_risk_bands, risk_band_table,
+                               run_calibration, save_calibration_outputs, main
+src/models/calibration_report.py  render/write reports/calibration_report.md
 src/models/training_report.py  render/write reports/model_training_report.md
 src/models/evaluate.py         classification_metrics, threshold_curve, select_threshold, out_of_fold_probabilities,
                                bootstrap_metrics, decide, run_evaluation, plot_*, save_evaluation_outputs, main
 src/models/evaluation_report.py  render/write reports/model_evaluation_report.md (business answers computed)
 src/models/predict.py          load_model (SHA-256 check, then unpickle), validate_model, prepare_input,
-                               predict, predict_one, CLI main; errors InvalidInputError, ModelIntegrityError,
-                               ModelValidationError
+                               apply_calibration, assign_risk_bands, predict, predict_one, CLI main;
+                               errors InvalidInputError, ModelIntegrityError, ModelValidationError
 scripts/                       download_data, investigate_data, clean_data, prepare_data, train_models,
-                               evaluate_models, package_model, predict (thin wrappers around src/)
+                               evaluate_models, calibrate_model, package_model, predict (thin wrappers)
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
-tests/                         434 tests: one file per area + test_integration.py (end-to-end workflow);
+tests/                         523 tests: one file per area + test_integration.py (end-to-end workflow);
                                conftest builds a synthetic raw frame from the real schema
 reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
-                               model_training_report.md, model_evaluation_report.md,
+                               model_training_report.md, model_evaluation_report.md, calibration_report.md,
                                figures/ (01_*, 02_01..02_14, 03_*, confusion_matrix, roc_curve,
-                               precision_recall_curve, threshold_analysis): 22 PNGs
+                               precision_recall_curve, threshold_analysis, calibration_reliability,
+                               risk_bands): 24 PNGs
 docs/                          milestone_1..7_report.md, this file
 README.md                      16 sections: overview ... limitations, future work; real commands and results
 data/raw/                      downloaded CSV (git-ignored)
@@ -217,10 +231,12 @@ reports/metrics/               M4: search_<model>.csv, cv_fold_scores.csv, cv_su
                                cv_paired_differences.csv, training_run.json
                                M5: model_comparison.csv, test_bootstrap_ci.csv, test_paired_differences.csv,
                                oof_threshold_curves.csv, evaluation_run.json
+                               after M8: calibration_comparison.csv, calibration_reliability.csv,
+                               risk_bands.csv, calibration_run.json
 ```
 
-Tests per file: `test_model_persistence` 205, `test_evaluation` 43, `test_training` 38, `test_preprocessing` 37, `test_data_validation` 25,
-`test_load_data` 17, `test_clean_data` 16, `test_prepare_data` 14, `test_integration` 14,
+Tests per file: `test_model_persistence` 251, `test_evaluation` 43, `test_calibration` 41, `test_training` 38, `test_preprocessing` 37,
+`test_data_validation` 25, `test_load_data` 17, `test_clean_data` 16, `test_integration` 16, `test_prepare_data` 14,
 `test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5, `test_download_data` 4.
 
 ## 5. The data
@@ -290,7 +306,9 @@ Tests per file: `test_model_persistence` 205, `test_evaluation` 43, `test_traini
 | Deployable artifact = dict bundle of the **whole** fitted pipeline + threshold + schema + reference rows, packaged from the evaluated pipeline without refitting (M6) | preprocessing can never be separated from the classifier; the threshold travels with the model; load re-scores reference rows to prove behaviour is unchanged |
 | SHA-256 in a JSON sidecar, checked **before** unpickling; scikit-learn version mismatch refused by default (M6) | pickles can run code and are version-bound; the check stops corrupted or swapped files, not a determined attacker (keep `models/` trusted) |
 | Missing values allowed and imputed; invalid values and missing columns rejected; unseen categories scored and reported (M6) | mirrors training: the imputers and `handle_unknown="ignore"` were built for this; garbage input fails loudly with every problem listed |
-| Probabilities stay uncalibrated (M6) | calibrating would change the model evaluated in M5; present them as scores/ranking |
+| Probabilities stay uncalibrated (M6); **superseded after M8**: a separate sigmoid calibrator on top of the unchanged pipeline | the M6 objection was that calibrating would change the evaluated model. A strictly increasing map fitted on the out-of-fold training scores leaves the pipeline, the ranking and every prediction unchanged, so the objection no longer applies |
+| Calibration method = sigmoid (Platt on log-odds), fixed in the config before the test read; isotonic and the raw score only reported (after M8) | strictly increasing, so ROC-AUC/PR-AUC and decisions cannot move; 2 parameters leave very little room to overfit 5,634 rows. Isotonic had a slightly lower test ECE (0.014 vs 0.021) but ties cut test PR-AUC 0.650 -> 0.631 |
+| Risk band edge "High" = the decision threshold calibrated (0.289), decided on the raw score (after M8) | "High or Very high" equals `churn_prediction == 1` by construction, so the team never sees a flagged customer in a low band. Other edges (10%, 50%) are business choices in the config |
 | Chart colours: Retained = blue `#257de0`, Churned = orange `#f47230`, used consistently; correlations use a blue–grey–red diverging scale | follows the dataviz reference palette; the colours never swap between charts |
 
 ## 7. Leakage audit (Milestone 3)
@@ -350,7 +368,8 @@ The result is **PASSED: 9 PASS, 1 WARN, 0 FAIL**. The full report is in
 from src.models.predict import load_model, predict, predict_one
 
 model = load_model()                        # models/churn_model.joblib, verified + validated
-predict(new_customers, model)               # DataFrame/dict/list -> probability, class, label, flags
+predict(new_customers, model)               # DataFrame/dict/list -> score, calibrated probability,
+                                            # risk band, class, label, flags
 ```
 
 Lower-level access to the evaluated pipeline, for analysis only:
@@ -380,8 +399,10 @@ is_churn_risk = proba >= threshold
 - `python scripts/train_models.py` rebuilds `models/*.joblib`; `python
   scripts/evaluate_models.py` re-runs the evaluation (deterministic: the metric
   files are byte-identical across runs).
-- Scores are **not calibrated** (balanced class weights), which is why `predict()` returns `churn_score`, not a probability; present them as
-  a ranking or risk band, or calibrate on training data first.
+- The bare pipeline's scores are **not calibrated** (balanced class weights). `predict()` returns
+  both: `churn_score` (raw) and `churn_probability` (the packaged sigmoid applied to it), plus `risk_band`.
+  For the bare pipeline, apply `apply_calibration(record["calibrator"], proba)` with the record in
+  `reports/metrics/calibration_run.json`.
 
 ## 10. Milestone notes and open items
 
@@ -447,7 +468,25 @@ is_churn_risk = proba >= threshold
     end: both model files byte-identical, scores unchanged, only fit times differ.
   - **L9 closed by owner decision (2026-12-08): keep the `src` package and layout.** Do not propose
     renaming it again.
-  - Open: calibration, a non-pickle format and a fairness review remain future work.
+  - Open: a non-pickle format and a fairness review remain future work (calibration is now done, below).
+- **After M8, improvement 1: calibration and risk bands (2026-12-13; not yet committed; details in
+  `reports/calibration_report.md`):**
+  - New stage `scripts/calibrate_model.py` between evaluation and packaging. It recomputes the
+    out-of-fold training scores, checks they reproduce `evaluation_run.json` (confusion counts exact,
+    AUCs to 1e-12), fits the sigmoid on them (slope 1.1061, intercept -0.9003), resolves the bands,
+    and only then reads the test split, **a second time after M5**, to report. Nothing feeds back.
+  - Training, cross-fitted: Brier 0.158 -> 0.135, ECE 0.134 -> 0.007, mean 0.399 -> 0.265 (observed 0.265).
+    Test: Brier 0.160 -> 0.136, ECE 0.136 -> 0.021, mean 0.402 -> 0.269 (observed 0.265),
+    ROC-AUC 0.8433 and PR-AUC 0.6502 unchanged; all 10 test bins inside the 95% Wilson interval.
+  - Bands on the test set: Low 37% of customers / 3.6% churn, Medium 23% / 18.5%, High 18% / 35.2%,
+    Very high 22% / 66.0%; High + Very high = the 568 flagged customers, 0 disagreements.
+  - Bundle format **v3** (`calibration`, `risk_bands`); v2 artifacts are refused. Packaging refuses a
+    calibration record made for another pipeline, threshold or evaluation run. `predict()` adds
+    `churn_probability` and `risk_band`; a `threshold` override changes `churn_prediction` only.
+  - The re-packaged artifact's scores are unchanged (README examples identical to 6 decimals).
+  - `tests/conftest.py` now forces matplotlib's `Agg` backend: the Tk backend intermittently failed on
+    Windows when many figures were drawn in one session (seen once in the integration tests).
+  - CI: the `full-pipeline` job now runs `calibrate_model.py` before packaging (not yet run on GitHub).
 - **Housekeeping:**
   - **History rewritten twice, before the first push:** on 2026-12-08 the local path was removed
     from every commit (it was only ever in two lines of this file); on 2026-12-09 the author and

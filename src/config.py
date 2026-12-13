@@ -125,6 +125,26 @@ class EvaluationConfig:
     baselines: tuple[str, ...] = ()   # reference models, reported but never recommended
 
 
+CALIBRATION_METHODS = frozenset({"sigmoid"})                       # can be packaged (strictly increasing)
+CALIBRATION_COMPARISONS = frozenset({"uncalibrated", "isotonic"})  # reported only
+DECISION_THRESHOLD_EDGE = "decision_threshold"                     # band edge = packaged threshold, calibrated
+
+
+@dataclass(frozen=True)
+class RiskBand:
+    name: str
+    start: float | str    # probability where the band starts, or DECISION_THRESHOLD_EDGE
+
+
+@dataclass(frozen=True)
+class CalibrationConfig:
+    method: str
+    compare_methods: tuple[str, ...]
+    cv: CVConfig
+    reliability_bins: int
+    risk_bands: tuple[RiskBand, ...]
+
+
 VALID_INFERENCE_THRESHOLDS = frozenset({"selected", "recall_target", "default_0.5"})
 RECOMMENDED_MODEL = "recommended"
 
@@ -156,6 +176,7 @@ class ProjectConfig:
     training: TrainingConfig
     evaluation: EvaluationConfig
     inference: InferenceConfig
+    calibration: CalibrationConfig
 
 
 def _require(section: dict[str, Any], key: str, where: str) -> Any:
@@ -345,6 +366,57 @@ def _parse_inference(section: dict[str, Any], evaluation: EvaluationConfig, sche
     )
 
 
+def _parse_risk_bands(raw: Any) -> tuple[RiskBand, ...]:
+    """Lowest band first; the first starts at 0, the numeric starts increase, at most one decision edge."""
+    where = "calibration.risk_bands"
+    if not isinstance(raw, list) or len(raw) < 2:
+        raise ConfigError(f"{where} must list at least two bands")
+    bands: list[RiskBand] = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict) or set(item) != {"name", "from"}:
+            raise ConfigError(f"{where}[{i}] must be {{name: ..., from: ...}}")
+        name = str(item["name"]).strip()
+        if not name:
+            raise ConfigError(f"{where}[{i}].name must not be empty")
+        start = item["from"]
+        if start == DECISION_THRESHOLD_EDGE:
+            bands.append(RiskBand(name, DECISION_THRESHOLD_EDGE))
+            continue
+        if isinstance(start, bool) or not isinstance(start, int | float):
+            raise ConfigError(f"{where}[{i}].from must be a probability or '{DECISION_THRESHOLD_EDGE}', got {start!r}")
+        bands.append(RiskBand(name, float(start)))
+    names = [band.name for band in bands]
+    if len(set(names)) != len(names):
+        raise ConfigError(f"{where}: band names must be unique, got {names}")
+    if bands[0].start != 0.0:
+        raise ConfigError(f"{where}: the first band must start at 0.0")
+    if sum(band.start == DECISION_THRESHOLD_EDGE for band in bands) > 1:
+        raise ConfigError(f"{where}: '{DECISION_THRESHOLD_EDGE}' may start at most one band")
+    numeric = [band.start for band in bands[1:] if band.start != DECISION_THRESHOLD_EDGE]
+    if any(not 0.0 < s < 1.0 for s in numeric) or any(a >= b for a, b in zip(numeric, numeric[1:])):
+        raise ConfigError(f"{where}: band starts after the first must increase strictly within (0, 1), got {numeric}")
+    return tuple(bands)
+
+
+def _parse_calibration(section: dict[str, Any]) -> CalibrationConfig:
+    where = "calibration"
+    method = str(_require(section, "method", where))
+    if method not in CALIBRATION_METHODS:
+        raise ConfigError(f"calibration.method must be one of {sorted(CALIBRATION_METHODS)} "
+                          "(a strictly increasing map, so the ranking and the decisions are unchanged)")
+    compare = tuple(section.get("compare_methods") or ())
+    if len(set(compare)) != len(compare) or set(compare) - CALIBRATION_COMPARISONS:
+        raise ConfigError(f"calibration.compare_methods must be distinct names from {sorted(CALIBRATION_COMPARISONS)}")
+    cv = _parse_cv(_require(section, "cv", where), "calibration.cv")
+    if cv.n_repeats != 1:
+        raise ConfigError("calibration.cv.n_repeats must be 1: cross-fitting needs one partition")
+    bins = _require(section, "reliability_bins", where)
+    if isinstance(bins, bool) or not isinstance(bins, int) or not 2 <= bins <= 50:
+        raise ConfigError("calibration.reliability_bins must be an integer from 2 to 50")
+    return CalibrationConfig(method=method, compare_methods=compare, cv=cv, reliability_bins=bins,
+                             risk_bands=_parse_risk_bands(_require(section, "risk_bands", where)))
+
+
 def _parse_sha256(value: Any) -> str:
     """The pinned dataset hash is mandatory: without it a changed upstream file would go unnoticed."""
     text = str(value or "").strip().lower()
@@ -430,6 +502,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         training=training,
         evaluation=evaluation,
         inference=_parse_inference(_require(raw, "inference", "config"), evaluation, schema),
+        calibration=_parse_calibration(_require(raw, "calibration", "config")),
     )
 
 

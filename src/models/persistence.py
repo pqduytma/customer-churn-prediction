@@ -1,10 +1,10 @@
 """Package the evaluated model into the deployable artifact (Milestone 6).
 
-After the evaluation, the recommended pipeline, exactly as evaluated, is
-bundled with its decision threshold, the training feature schema and the input
-policy (``build_model_bundle``) and written by ``save_model`` to
-``models/churn_model.joblib`` plus a JSON sidecar with its metadata and
-SHA-256. ``src/models/predict.py`` loads and serves it.
+After the evaluation and the calibration, the recommended pipeline, exactly as
+evaluated, is bundled with its decision threshold, the training feature schema,
+the input policy, the calibrator and the risk bands (``build_model_bundle``) and
+written by ``save_model`` to ``models/churn_model.joblib`` plus a JSON sidecar
+with its metadata and SHA-256. ``src/models/predict.py`` loads and serves it.
 
 This module owns writing the artifact; ``predict.py`` owns reading it, so the
 two share only the bundle format constants and the input preparation.
@@ -15,6 +15,7 @@ import json
 import os
 import platform
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ from src.models.predict import (
 from src.models.train import METRICS_DIRNAME, _jsonable
 
 EVALUATION_RECORD = "evaluation_run.json"
+CALIBRATION_RECORD = "calibration_run.json"
 
 
 def known_categories(X: pd.DataFrame, categorical: Sequence[str]) -> dict[str, list[str]]:
@@ -73,6 +75,8 @@ def build_model_bundle(
     threshold: float,
     X_train: pd.DataFrame,
     config: ProjectConfig | None = None,
+    calibration: Mapping[str, Any],
+    risk_bands: Sequence[Mapping[str, Any]],
     threshold_source: Mapping[str, Any] | None = None,
     train_ids: pd.Series | None = None,
     evaluation: Mapping[str, Any] | None = None,
@@ -80,10 +84,12 @@ def build_model_bundle(
     """Bundle a fitted pipeline with everything inference needs.
 
     The bundle stores the **whole** pipeline (engineering, imputation,
-    scaling, one-hot encoding, classifier), the decision threshold and the
-    training feature schema, plus ``reference_rows`` training rows and the
-    probabilities the pipeline gives them through the inference path. Loading
-    re-scores those rows, so a model that no longer behaves the same is
+    scaling, one-hot encoding, classifier), the decision threshold, the
+    training feature schema, the calibrator (``method``, ``slope``,
+    ``intercept``, plus where it was fitted) and the resolved ``risk_bands``
+    (``name``, ``from_probability``, ``edge``), plus ``reference_rows`` training
+    rows and the scores the pipeline gives them through the inference path.
+    Loading re-scores those rows, so a model that no longer behaves the same is
     rejected. ``X_train`` must be the rows the pipeline was fitted on.
     """
     config = config or get_config()
@@ -116,6 +122,8 @@ def build_model_bundle(
             "max_missing_features": config.inference.max_missing_features,
             "numerical_limits": {c: list(b) for c, b in config.inference.numerical_limits.items()},
         },
+        "calibration": dict(calibration),
+        "risk_bands": [dict(band) for band in risk_bands],
         "training_data": {
             "split": "train",
             "rows": int(len(X_train)),
@@ -154,6 +162,8 @@ def model_metadata(bundle: Mapping[str, Any]) -> dict[str, Any]:
         "known_categories": bundle["known_categories"],
         "numerical_ranges": bundle["numerical_ranges"],
         "input_policy": bundle["input_policy"],
+        "calibration": bundle["calibration"],
+        "risk_bands": bundle["risk_bands"],
         "reference_rows": len(bundle["reference_proba"]),
         "reference_proba": bundle["reference_proba"],
         "training_data": bundle["training_data"],
@@ -212,21 +222,31 @@ def read_evaluation_record(config: ProjectConfig) -> tuple[dict[str, Any], Path]
     return json.loads(path.read_text(encoding="utf-8")), path
 
 
-def package_selected_model(
-    config: ProjectConfig | None = None,
-    X_train: pd.DataFrame | None = None,
-    train_ids: pd.Series | None = None,
-) -> dict[str, Path]:
-    """Bundle the evaluated model chosen by ``inference.model`` with its stored threshold, and save it.
+def _relative(path: Path, root: Path) -> str:
+    return path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()
 
-    Nothing is refitted and the test split is not read: the pipeline is the one
-    saved by training and evaluated in Milestone 5, and the threshold is the one
-    fixed there on out-of-fold training predictions.
+
+@dataclass(frozen=True)
+class EvaluatedModel:
+    """The pipeline the evaluation scored, as ``inference.model`` / ``inference.threshold`` select it."""
+
+    name: str
+    setting: str                  # which stored threshold: selected, recall_target or default_0.5
+    threshold: float
+    model_file: Path
+    pipeline_sha256: str          # verified: the file on disk is the one that was evaluated
+    record: dict[str, Any]
+    record_path: Path
+    record_sha256: str
+
+
+def resolve_evaluated_model(config: ProjectConfig | None = None) -> EvaluatedModel:
+    """Find the configured model in the evaluation record and check the file on disk is the evaluated one.
 
     The evaluation record pins the SHA-256 of every pipeline it evaluated. A
     pipeline file that differs (e.g. training was re-run after the evaluation)
-    raises :class:`ProvenanceError`, so the threshold and the recommendation are
-    never attached to a model they were not measured on.
+    raises :class:`ProvenanceError`, so a threshold, a calibrator or a
+    recommendation is never attached to a model it was not measured on.
     """
     config = config or get_config()
     record, record_path = read_evaluation_record(config)
@@ -234,7 +254,7 @@ def package_selected_model(
     if name not in record["models"]:
         raise KeyError(f"{name!r} has no entry in {record_path.name}")
     setting = config.inference.threshold
-    threshold = record["models"][name]["thresholds"][setting]
+    threshold = float(record["models"][name]["thresholds"][setting])
 
     model_file = config.models_dir / f"{name}.joblib"
     if not model_file.is_file():
@@ -252,33 +272,85 @@ def package_selected_model(
             f"({expected_sha256[:12]}...). It was retrained after the evaluation: re-run "
             "`python scripts/evaluate_models.py` before packaging."
         )
-    pipeline = joblib.load(model_file)  # written by this project's own training run; hash checked above
+    return EvaluatedModel(name, setting, threshold, model_file, actual_sha256, record, record_path,
+                          file_sha256(record_path))
+
+
+def read_calibration_record(config: ProjectConfig) -> tuple[dict[str, Any], Path]:
+    path = config.reports_dir / METRICS_DIRNAME / CALIBRATION_RECORD
+    if not path.is_file():
+        raise FileNotFoundError(f"{path} not found. Run `python scripts/calibrate_model.py` first.")
+    return json.loads(path.read_text(encoding="utf-8")), path
+
+
+def check_calibration_record(record: Mapping[str, Any], evaluated: EvaluatedModel, record_name: str) -> None:
+    """The calibration must have been fitted for this exact pipeline, threshold and evaluation run."""
+    model = record.get("model", {})
+    expected = {
+        "name": evaluated.name,
+        "pipeline_sha256": evaluated.pipeline_sha256,
+        "threshold_setting": evaluated.setting,
+        "threshold": evaluated.threshold,
+        "evaluation_record_sha256": evaluated.record_sha256,
+    }
+    stale = [key for key, value in expected.items() if model.get(key) != value]
+    if stale:
+        raise ProvenanceError(
+            f"{record_name} was made for a different model, threshold or evaluation run ({', '.join(stale)} differ). "
+            "Re-run `python scripts/calibrate_model.py`, then package."
+        )
+
+
+def package_selected_model(
+    config: ProjectConfig | None = None,
+    X_train: pd.DataFrame | None = None,
+    train_ids: pd.Series | None = None,
+) -> dict[str, Path]:
+    """Bundle the evaluated model chosen by ``inference.model`` with its threshold and calibration, and save it.
+
+    Nothing is refitted and the test split is not read: the pipeline is the one
+    saved by training and evaluated in Milestone 5, the threshold is the one
+    fixed there on out-of-fold training predictions, and the calibrator and risk
+    bands are the ones ``scripts/calibrate_model.py`` fixed on the same
+    out-of-fold scores. Both records are checked against the pipeline file
+    (:class:`ProvenanceError` on any mismatch).
+    """
+    config = config or get_config()
+    evaluated = resolve_evaluated_model(config)
+    calibration_record, calibration_path = read_calibration_record(config)
+    check_calibration_record(calibration_record, evaluated, calibration_path.name)
+    pipeline = joblib.load(evaluated.model_file)  # written by this project's own training run; hash checked above
     if X_train is None:
         X_train, _, train_ids = load_split("train", config)
 
     root = config.models_dir.parent
+    name, setting, record = evaluated.name, evaluated.setting, evaluated.record
     bundle = build_model_bundle(
         pipeline,
         model_name=name,
-        threshold=threshold,
+        threshold=evaluated.threshold,
         X_train=X_train,
         config=config,
         train_ids=train_ids,
+        calibration={
+            **calibration_record["calibrator"],
+            "calibration_record": _relative(calibration_path, root),
+            "calibration_record_sha256": file_sha256(calibration_path),
+        },
+        risk_bands=calibration_record["risk_bands"],
         threshold_source={
             "setting": setting,
             "policy": record.get("threshold_policy") if setting == "selected" else setting,
             "chosen_on": "out-of-fold predictions on the training split (Milestone 5)",
-            "evaluation_record": record_path.relative_to(root).as_posix() if record_path.is_relative_to(root)
-            else record_path.as_posix(),
-            "evaluation_record_sha256": file_sha256(record_path),
+            "evaluation_record": _relative(evaluated.record_path, root),
+            "evaluation_record_sha256": evaluated.record_sha256,
         },
         evaluation={
             "selected_by": "inference.model = recommended (Milestone 5 decision rule)"
             if config.inference.model == RECOMMENDED_MODEL else "inference.model set explicitly",
             "decision_reason": record["decision"].get("reason"),
-            "source_pipeline": model_file.relative_to(root).as_posix() if model_file.is_relative_to(root)
-            else model_file.as_posix(),
-            "source_pipeline_sha256": actual_sha256,
+            "source_pipeline": _relative(evaluated.model_file, root),
+            "source_pipeline_sha256": evaluated.pipeline_sha256,
             "test_metrics": record["models"][name].get("test_metrics", {}).get(setting),
         },
     )
@@ -292,6 +364,10 @@ def package_main(argv: Sequence[str] | None = None) -> int:
     print(f"Packaged {bundle['model_name']} with threshold {bundle['threshold']:.2f} "
           f"({len(bundle['feature_columns'])} input features, steps: "
           f"{' -> '.join(name for name, _ in bundle['pipeline'].steps)}).")
+    calibration = bundle["calibration"]
+    bands = ", ".join(f"{b['name']} from {float(b['from_probability']):.3f}" for b in bundle["risk_bands"])
+    print(f"Calibration: {calibration['method']} (slope {calibration['slope']:.4f}, "
+          f"intercept {calibration['intercept']:+.4f}); risk bands: {bands}.")
     for path in paths.values():
         print(f"  wrote {path.relative_to(config.models_dir.parent).as_posix()}")
     return 0

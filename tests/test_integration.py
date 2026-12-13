@@ -1,7 +1,8 @@
 """End-to-end integration test of the whole workflow (Milestone 7).
 
     raw CSV -> load -> validate -> clean + split + leakage audit -> train (CV selection)
-    -> evaluate (out-of-fold thresholds, then the held-out part) -> package + save
+    -> evaluate (out-of-fold thresholds, then the held-out part)
+    -> calibrate (out-of-fold calibrator and risk bands, then the held-out part) -> package + save
     -> reload -> predict on raw records
 
 Every stage runs the project's own functions, in the order the scripts run
@@ -35,6 +36,8 @@ from src.data.prepare_data import MANIFEST_FILE, PreparedData, load_split, prepa
 from src.data.validate_data import ValidationReport, audit_split, validate_raw_data
 from src.features.feature_engineering import ALL_ENGINEERED, ENGINEERED_FEATURES, ChurnFeatureEngineer
 from src.features.preprocessing import build_feature_pipeline
+from src.models.calibrate import SIGMOID, CalibrationRun, run_calibration, save_calibration_outputs
+from src.models.calibration_report import write_calibration_report
 from src.models.evaluate import SELECTED, EvaluationRun, run_evaluation, save_evaluation_outputs
 from src.models.evaluation_report import write_evaluation_report
 from src.models.predict import load_model, metadata_path, predict
@@ -123,6 +126,8 @@ class Workflow:
     training_paths: dict[str, Path]
     evaluation: EvaluationRun
     evaluation_paths: dict[str, Path]
+    calibration: CalibrationRun
+    calibration_paths: dict[str, Path]
     package_paths: dict[str, Path]
     bundle: dict[str, Any]
     new_customers: pd.DataFrame
@@ -131,7 +136,8 @@ class Workflow:
 
 
 def run_workflow(config: ProjectConfig) -> Workflow:
-    """The scripts' sequence: prepare_data -> train_models -> evaluate_models -> package_model -> predict."""
+    """The scripts' sequence: prepare_data -> train_models -> evaluate_models -> calibrate_model
+    -> package_model -> predict."""
     schema = config.schema
     stages = []
 
@@ -162,6 +168,11 @@ def run_workflow(config: ProjectConfig) -> Workflow:
     evaluation_paths["report"] = write_evaluation_report(evaluation, evaluation_paths)
     stages.append("evaluate")
 
+    calibration = run_calibration(config)
+    calibration_paths = save_calibration_outputs(calibration)
+    calibration_paths["report"] = write_calibration_report(calibration, calibration_paths)
+    stages.append("calibrate")
+
     package_paths = package_selected_model(config)
     stages.append("persist")
 
@@ -172,7 +183,8 @@ def run_workflow(config: ProjectConfig) -> Workflow:
     stages.append("inference")
 
     return Workflow(config, raw, validation, prepared, audit, training, training_paths, evaluation,
-                    evaluation_paths, package_paths, bundle, new_customers, predictions, stages)
+                    evaluation_paths, calibration, calibration_paths, package_paths, bundle, new_customers,
+                    predictions, stages)
 
 
 @pytest.fixture(scope="module", params=["synthetic", "real_training_customers"])
@@ -191,7 +203,8 @@ def workflow(request, config, tmp_path_factory) -> Workflow:
 
 
 def test_every_stage_ran_in_order(workflow):
-    assert workflow.stages == ["load", "validate", "preprocess", "train", "evaluate", "persist", "inference"]
+    assert workflow.stages == ["load", "validate", "preprocess", "train", "evaluate", "calibrate", "persist",
+                               "inference"]
 
 
 def test_load_and_validate(workflow):
@@ -241,6 +254,20 @@ def test_evaluation(workflow):
         assert workflow.evaluation_paths[key].is_file()
 
 
+def test_calibration(workflow):
+    run = workflow.calibration
+    name = workflow.evaluation.decision.recommended
+    assert run.model.name == name and run.model.threshold == workflow.evaluation.models[name].thresholds[SELECTED]
+    assert run.oof_check["reproduced"]
+    events = run.events
+    assert events.index("calibrator and risk bands fixed from training data") < \
+        next(i for i, e in enumerate(events) if e.startswith("loaded test split"))
+    np.testing.assert_allclose(run.test_score, workflow.evaluation.models[name].test_proba, rtol=0, atol=1e-12)
+    assert all(c["disagreements"] == 0 for c in run.consistency.values())
+    for key in ("calibration_run", "risk_bands", "figure_reliability", "report"):
+        assert workflow.calibration_paths[key].is_file()
+
+
 def test_persistence(workflow):
     paths, bundle = workflow.package_paths, workflow.bundle
     name = workflow.evaluation.decision.recommended
@@ -275,6 +302,14 @@ def test_inference_on_raw_records_reproduces_the_evaluation(workflow):
     assert set(predictions["churn_label"]) <= {schema.target_positive_label, schema.target_negative_label}
     assert (predictions["unseen_categories"] == "").all()
     assert (predictions["imputed_features"] == "").all()       # blank TotalCharges at tenure 0 is 0.0, not imputed
+
+    # The calibrated probability and the band are the ones the calibration reported for these customers.
+    calibrated = pd.Series(workflow.calibration.test_probability[SIGMOID], index=workflow.prepared.test_ids.to_numpy())
+    np.testing.assert_allclose(predictions.set_index(schema.identifier_column)["churn_probability"]
+                               .loc[calibrated.index].to_numpy(), calibrated.to_numpy(), rtol=0, atol=1e-12)
+    names = [band["name"] for band in workflow.bundle["risk_bands"]]
+    edge = next(i for i, band in enumerate(workflow.bundle["risk_bands"]) if band["edge"] == "decision_threshold")
+    assert (predictions["risk_band"].isin(names[edge:]) == (predictions["churn_prediction"] == 1)).all()
 
     # The packaged threshold reproduces the evaluation's confusion counts on the held-out rows.
     actual = workflow.new_customers.set_index(schema.identifier_column)[schema.target_column] \

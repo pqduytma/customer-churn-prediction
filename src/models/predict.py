@@ -13,6 +13,8 @@ The deployable artifact (``models/churn_model.joblib``, written by
   categorical, the categories seen in training, and the identifier/target names;
 * the **input policy**: the most missing features a row may have, hard sanity
   limits per numerical feature, and the numerical ranges seen in training;
+* the **calibrator** (two numbers) and the **risk bands**, both fixed on
+  out-of-fold training scores (see "Scores, probabilities and risk bands");
 * a few **reference rows** and the scores the pipeline gave them when it was
   saved, re-scored on every load;
 * the training data fingerprint and the package versions.
@@ -57,12 +59,22 @@ the training order:
   encoder maps them to an all-zero block. They are listed in
   ``unseen_categories`` and logged, because such predictions are less reliable.
 
+Scores, probabilities and risk bands
+------------------------------------
 ``churn_score`` is the model's score for "churn" (``predict_proba`` of class 1).
-The models were trained with balanced class weights, so it is **not a
-calibrated probability**: on the held-out test set the mean score is about 0.40
-while 26.5% of customers churned. Rank customers by it or compare it with the
-threshold, but do not read 0.6 as "60% of such customers churn". That is why the
-output column is called a score, not a probability.
+The models were trained with balanced class weights, so the score is **not a
+probability**: on the held-out test set the mean score is about 0.40 while 26.5%
+of customers churned. ``churn_prediction`` compares the score with the packaged
+threshold, exactly as evaluated.
+
+``churn_probability`` is the score passed through the bundle's **calibrator**
+(``src/models/calibrate.py``): a sigmoid of the score's log-odds, fitted on
+out-of-fold *training* scores. It is strictly increasing, so it never changes
+the ranking or a prediction; it only puts the score on a scale where 0.3 means
+"about 30 of 100 such customers churn". ``risk_band`` groups customers by that
+probability (Low / Medium / High / Very high by default). The band that starts at
+the decision threshold is decided on the score itself, so "High or above" is
+exactly ``churn_prediction == 1`` at the packaged threshold.
 
 Command line::
 
@@ -90,30 +102,34 @@ from sklearn.exceptions import NotFittedError
 from sklearn.pipeline import Pipeline
 from sklearn.utils.validation import check_is_fitted
 
-from src.config import ProjectConfig, SchemaConfig, get_config
+from src.config import DECISION_THRESHOLD_EDGE, ProjectConfig, SchemaConfig, get_config
 from src.data.load_data import file_sha256
 
 logger = logging.getLogger(__name__)
 
 BUNDLE_FORMAT = "customer-churn-model"
-BUNDLE_FORMAT_VERSION = 2  # 2: input policy and training ranges (Milestone 8); 1 is no longer loaded
+# 3: calibrator and risk bands; 2: input policy and training ranges (Milestone 8). Older versions are not loaded.
+BUNDLE_FORMAT_VERSION = 3
 METADATA_SUFFIX = ".json"
 
 REQUIRED_BUNDLE_KEYS = (
     "format", "format_version", "model_name", "pipeline", "threshold", "threshold_source",
     "identifier_column", "target_column", "positive_label", "negative_label",
     "feature_columns", "numerical_features", "categorical_features", "value_aliases",
-    "known_categories", "numerical_ranges", "input_policy",
+    "known_categories", "numerical_ranges", "input_policy", "calibration", "risk_bands",
     "reference_input", "reference_proba", "training_data", "environment",
 )
 
 PREDICTION_COLUMNS = (
-    "churn_score", "churn_prediction", "churn_label", "threshold",
+    "churn_score", "churn_probability", "risk_band", "churn_prediction", "churn_label", "threshold",
     "imputed_features", "unseen_categories", "out_of_range_features",
 )
 
 MAX_PROBLEMS_SHOWN = 20
 REFERENCE_TOLERANCE = 1e-9
+# Scores are clipped to [eps, 1 - eps] before taking log-odds, so 0 and 1 stay finite.
+CALIBRATION_EPSILON = 1e-6
+PACKAGED_CALIBRATION_METHODS = frozenset({"sigmoid"})
 
 
 # --------------------------------------------------------------------------- errors
@@ -237,6 +253,49 @@ def _policy_problems(bundle: Mapping[str, Any], numerical: Sequence[str], n_feat
     return problems
 
 
+def _is_finite_number(value: Any) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _calibration_problems(bundle: Mapping[str, Any]) -> list[str]:
+    """The calibrator must be a packaged (strictly increasing) method; the bands must tile [0, 1]."""
+    calibration = bundle["calibration"]
+    if not isinstance(calibration, Mapping) or calibration.get("method") not in PACKAGED_CALIBRATION_METHODS:
+        return [f"calibration.method must be one of {sorted(PACKAGED_CALIBRATION_METHODS)}"]
+    slope, intercept = calibration.get("slope"), calibration.get("intercept")
+    if not _is_finite_number(slope) or float(slope) <= 0 or not _is_finite_number(intercept):
+        return ["calibration needs a finite slope > 0 (increasing) and a finite intercept"]
+    epsilon = calibration.get("clip_epsilon", CALIBRATION_EPSILON)
+    if not _is_finite_number(epsilon) or not 0.0 < float(epsilon) < 0.5:
+        return ["calibration.clip_epsilon must be a number strictly between 0 and 0.5"]
+
+    bands = bundle["risk_bands"]
+    if not isinstance(bands, list | tuple) or len(bands) < 2 or not all(isinstance(b, Mapping) for b in bands):
+        return ["risk_bands must list at least two bands"]
+    names = [b.get("name") for b in bands]
+    starts = [b.get("from_probability") for b in bands]
+    problems = []
+    if not all(isinstance(n, str) and n for n in names) or len(set(names)) != len(names):
+        problems.append("risk_bands need unique, non-empty names")
+    if not all(_is_finite_number(s) for s in starts):
+        return problems + ["every risk band needs a numeric from_probability"]
+    if float(starts[0]) != 0.0 or any(not 0.0 < float(s) < 1.0 for s in starts[1:]) or any(
+        float(a) >= float(b) for a, b in zip(starts, starts[1:])
+    ):
+        problems.append("risk band starts must be 0.0, then strictly increasing within (0, 1)")
+    decision = [b for b in bands if b.get("edge") == DECISION_THRESHOLD_EDGE]
+    if len(decision) > 1:
+        problems.append(f"at most one risk band may start at the {DECISION_THRESHOLD_EDGE}")
+    elif decision and _is_finite_number(bundle["threshold"]) and 0.0 < float(bundle["threshold"]) < 1.0:
+        expected = float(apply_calibration(calibration, [float(bundle["threshold"])])[0])
+        if abs(float(decision[0]["from_probability"]) - expected) > REFERENCE_TOLERANCE:
+            problems.append(
+                f"the '{decision[0].get('name')}' band starts at {float(decision[0]['from_probability']):.6f}, "
+                f"but the threshold {float(bundle['threshold']):.2f} calibrates to {expected:.6f}"
+            )
+    return problems
+
+
 def validate_model(
     bundle: Any,
     schema: SchemaConfig | None = None,
@@ -293,6 +352,7 @@ def validate_model(
     if set(bundle["known_categories"]) != set(categorical):
         problems.append("known_categories must list every categorical feature")
     problems += _policy_problems(bundle, numerical, len(columns))
+    problems += _calibration_problems(bundle)
     if schema is not None:
         if columns != list(schema.feature_columns):
             problems.append(f"feature_columns {columns} differ from the configured schema {list(schema.feature_columns)}")
@@ -525,8 +585,50 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
 
 
 def predict_proba_prepared(bundle: Mapping[str, Any], features: pd.DataFrame) -> np.ndarray:
-    """Churn probability (class 1) for an already prepared feature frame."""
+    """The model's churn score (``predict_proba`` of class 1, uncalibrated) for a prepared feature frame."""
     return bundle["pipeline"].predict_proba(features)[:, 1]
+
+
+def score_log_odds(score: Sequence[float] | np.ndarray, epsilon: float = CALIBRATION_EPSILON) -> np.ndarray:
+    """log(s / (1 - s)), with s clipped to [eps, 1 - eps] so that 0 and 1 stay finite."""
+    s = np.clip(np.asarray(score, dtype=float), epsilon, 1.0 - epsilon)
+    return np.log(s / (1.0 - s))
+
+
+def apply_calibration(calibration: Mapping[str, Any], score: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Calibrated churn probability: sigmoid(slope * log-odds(score) + intercept).
+
+    The clipping epsilon stored with the calibrator is used, so a bundle keeps
+    scoring exactly as it was fitted even if the default changes.
+    """
+    if calibration.get("method") != "sigmoid":
+        raise ValueError(f"unsupported calibration method {calibration.get('method')!r}")
+    epsilon = float(calibration.get("clip_epsilon", CALIBRATION_EPSILON))
+    z = float(calibration["slope"]) * score_log_odds(score, epsilon) + float(calibration["intercept"])
+    return 1.0 / (1.0 + np.exp(-z))
+
+
+def assign_risk_bands(
+    score: Sequence[float] | np.ndarray,
+    probability: Sequence[float] | np.ndarray,
+    bands: Sequence[Mapping[str, Any]],
+    threshold: float,
+) -> np.ndarray:
+    """Band name per customer, from the calibrated probability.
+
+    A band whose start is the decision threshold is decided on the raw score
+    (``score >= threshold``), so that band and everything above it are exactly
+    the customers predicted to churn; floating-point rounding in the calibrator
+    can never put a flagged customer below it, or an unflagged one above it.
+    """
+    starts = np.array([float(b["from_probability"]) for b in bands])
+    names = np.array([b["name"] for b in bands], dtype=object)
+    index = np.clip(np.searchsorted(starts, np.asarray(probability, dtype=float), side="right") - 1, 0, len(bands) - 1)
+    edge = [i for i, b in enumerate(bands) if b.get("edge") == DECISION_THRESHOLD_EDGE]
+    if edge:
+        flagged = np.asarray(score, dtype=float) >= float(threshold)
+        index = np.where(flagged, np.maximum(index, edge[0]), np.minimum(index, edge[0] - 1))
+    return names[index]
 
 
 def predict(
@@ -540,13 +642,16 @@ def predict(
 
     Returns one row per input record, in input order, with the identifier (if
     given) and ``churn_score`` (uncalibrated, see the module docstring),
-    ``churn_prediction`` (1 = churn), ``churn_label`` (``Yes``/``No``), the
-    ``threshold`` used, and the ``imputed_features`` / ``unseen_categories`` /
-    ``out_of_range_features`` found in that row.
+    ``churn_probability`` (calibrated), ``risk_band``, ``churn_prediction``
+    (1 = churn), ``churn_label`` (``Yes``/``No``), the ``threshold`` used, and
+    the ``imputed_features`` / ``unseen_categories`` / ``out_of_range_features``
+    found in that row.
 
     ``model`` is a bundle from :func:`load_model` (loaded from the configured
     path when omitted). ``threshold`` overrides the stored one, e.g. to trade
-    precision for recall.
+    precision for recall. It changes ``churn_prediction`` only: the risk bands
+    are a fixed definition and keep the packaged threshold, so with an override
+    "High or above" no longer equals ``churn_prediction == 1``.
     """
     bundle = model if model is not None else load_model(config=config)
     cutoff = float(bundle["threshold"] if threshold is None else threshold)
@@ -561,6 +666,9 @@ def predict(
     if prepared.ids is not None:
         out[bundle["identifier_column"]] = prepared.ids
     out["churn_score"] = proba
+    probability = apply_calibration(bundle["calibration"], proba)
+    out["churn_probability"] = probability
+    out["risk_band"] = assign_risk_bands(proba, probability, bundle["risk_bands"], float(bundle["threshold"]))
     out["churn_prediction"] = prediction
     out["churn_label"] = np.where(prediction == 1, bundle["positive_label"], bundle["negative_label"])
     out["threshold"] = cutoff
@@ -616,6 +724,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     flagged = int(predictions["churn_prediction"].sum())
     print(f"model {bundle['model_name']} at threshold {predictions['threshold'].iloc[0]:.2f}: "
           f"{flagged} of {len(predictions)} customers flagged as likely to churn", file=sys.stderr)
+    counts = predictions["risk_band"].value_counts()
+    print("risk bands: " + ", ".join(f"{band['name']} {int(counts.get(band['name'], 0))}"
+                                     for band in bundle["risk_bands"]), file=sys.stderr)
     return 0
 
 
