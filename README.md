@@ -509,21 +509,24 @@ pytest --cov=src --cov-report=term-missing
 pytest -m integration
 ```
 
-**Latest local result (2026-12-13, after adding calibration and risk bands):** **523 passed, 0 failed, 0 skipped** in 470 s, with **96% line coverage** of `src/` (16 of them are the integration tests). After the Milestone 8 fixes it was 434 passed in 249 s. The CI results below predate the calibration.
+**Latest local result (2026-12-13, after adding calibration and risk bands):** **523 passed, 0 failed, 0 skipped** in 470 s, with **96% line coverage** of `src/` (16 of them are the integration tests). After the Milestone 8 fixes it was 434 passed in 249 s.
 
 **Continuous integration** ([`.github/workflows/tests.yml`](.github/workflows/tests.yml), Ubuntu,
 Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
 - `tests`, on every push and pull request: downloads and verifies the dataset,
   freezes the split and runs the suite with a 90% coverage floor. Latest
-  result (2026-12-09): 432 passed, 2 skipped, 96.32% coverage. The 2 skips are
-  the packaged-model tests, because this job trains no model.
+  result (2026-12-13, with calibration): 519 passed, 4 skipped, 96% coverage.
+  The 4 skips are the packaged-model tests, because this job trains no model.
 - `full-pipeline`, weekly (Mondays 05:00 UTC) or started by hand: also trains,
-  evaluates and packages the model, then runs the whole suite. Latest result
-  (2026-12-09, the third run): **434 passed, 0 skipped** in 9 minutes, with the
-  same selected models and the same test scores as the committed reports, as on
-  both earlier runs. Its regenerated figures and training CSVs are not
-  byte-identical to the committed ones, which were built on Windows, but they
-  differ in the same way on every run; the scores match.
+  evaluates, calibrates and packages the model, then runs the whole suite.
+  Latest result (2026-12-13, the first run with calibration): **523 passed,
+  0 skipped** in 12 minutes, with the same selected models and test scores as
+  the committed reports, the same calibrator (slope 1.1061, intercept -0.9003)
+  and band edges, and a byte-identical calibration report and calibration CSVs.
+  Its regenerated figures and training CSVs are not byte-identical to the
+  committed ones, which were built on Windows (fit times, image rendering), and
+  `calibration_run.json` differs in 3 lines, including the Python version; the
+  scores match. The three earlier runs (2026-12-09, 434 passed) matched too.
 
 The suite has one file per module (data loading, validation, cleaning,
 preparation, leakage audit, preprocessing, EDA, training, evaluation,

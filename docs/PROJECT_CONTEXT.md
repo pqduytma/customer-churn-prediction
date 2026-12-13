@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-13, after adding calibration and risk bands (post-audit improvement 1, not yet committed). Milestone 8 awaits approval.*
+*Last updated: 2026-12-13, after adding calibration and risk bands (post-audit improvement 1, `0800886`; full-pipeline CI passed). Milestone 8 awaits approval.*
 
 ---
 
@@ -39,7 +39,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | 6. Model persistence and inference | approved | `59272f6` | `docs/milestone_6_report.md` |
 | 7. Automated testing and documentation | approved | `c7269e8` | `docs/milestone_7_report.md`, `README.md` |
 | 8. Final project audit | audit done (PASS WITH OBSERVATIONS); Medium findings fixed (`35dea4c`), Low findings fixed (`e7e00a7`), L9 closed by owner decision (`1db719b`); awaiting approval | `35dea4c` | `docs/milestone_8_audit_report.md` |
-| After M8, improvement 1: calibration and risk bands | done, not yet committed or reviewed by the owner | – | `reports/calibration_report.md` |
+| After M8, improvement 1: calibration and risk bands | done; CI full-pipeline passed; not yet reviewed by the owner | `0800886` | `reports/calibration_report.md` |
 
 Other commits:
 - `3e25d2f` added this file;
@@ -50,7 +50,15 @@ Other commits:
 - `826d95d` moved CI to `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
 
 Test suite after adding calibration (2026-12-13): **523 passed, 0 failed, 0 skipped** in 470 s locally, 96% line coverage of `src/`. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
-On GitHub Actions (Ubuntu, Python 3.12, `requirements-lock.txt`), 2026-12-09, before the calibration was added:
+On GitHub Actions (Ubuntu, Python 3.12, `requirements-lock.txt`), 2026-12-13, with calibration (`0800886`):
+- `tests` job, push run 49066354529: 519 passed, 4 skipped (the packaged-artifact tests), 96% coverage.
+- `full-pipeline` job, run by hand, 49077817772 (12 min): **523 passed, 0 skipped**, 96% coverage; same
+  test scores, same calibrator (slope 1.1061, intercept -0.9003) and band edges as committed;
+  `calibration_report.md` and the three calibration CSVs byte-identical. `calibration_run.json` differed
+  in 3 lines (the Python version 3.12.16 vs 3.12.10 is one; the job's `git diff --stat` does not show which
+  the other two are, probably the recorded file hashes); figures and training CSVs differ as before.
+
+Earlier, 2026-12-09, before the calibration was added:
 - `tests` job, every push: 432 passed, 2 skipped, 96.32% coverage. The 2 skips are the
   packaged-artifact tests, because this job trains no model.
 - `full-pipeline` job, run by hand three times: 48190408824 (v4/v5 actions, `3e9b053`),
@@ -469,7 +477,7 @@ is_churn_risk = proba >= threshold
   - **L9 closed by owner decision (2026-12-08): keep the `src` package and layout.** Do not propose
     renaming it again.
   - Open: a non-pickle format and a fairness review remain future work (calibration is now done, below).
-- **After M8, improvement 1: calibration and risk bands (2026-12-13; not yet committed; details in
+- **After M8, improvement 1: calibration and risk bands (2026-12-13; `0800886`; details in
   `reports/calibration_report.md`):**
   - New stage `scripts/calibrate_model.py` between evaluation and packaging. It recomputes the
     out-of-fold training scores, checks they reproduce `evaluation_run.json` (confusion counts exact,
@@ -486,7 +494,7 @@ is_churn_risk = proba >= threshold
   - The re-packaged artifact's scores are unchanged (README examples identical to 6 decimals).
   - `tests/conftest.py` now forces matplotlib's `Agg` backend: the Tk backend intermittently failed on
     Windows when many figures were drawn in one session (seen once in the integration tests).
-  - CI: the `full-pipeline` job now runs `calibrate_model.py` before packaging (not yet run on GitHub).
+  - CI: the `full-pipeline` job now runs `calibrate_model.py` before packaging; run 49077817772 passed (see §2).
 - **Housekeeping:**
   - **History rewritten twice, before the first push:** on 2026-12-08 the local path was removed
     from every commit (it was only ever in two lines of this file); on 2026-12-09 the author and
