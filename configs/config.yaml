@@ -244,6 +244,22 @@ quality_gate:
   # ECE) against the baseline.
   max_metric_drop: 0.01
 
+subgroups:
+  # Subgroup evaluation (src/models/subgroups.py, scripts/evaluate_subgroups.py): recall,
+  # precision and calibration of the packaged model per group, with 95% intervals.
+  # It uses the packaged model's OUT-OF-FOLD training predictions (the scores that chose
+  # the threshold) and cross-fitted calibrated probabilities, never the test split,
+  # which has already been read twice (Milestone 5 and the calibration report).
+  columns: [gender, SeniorCitizen, Contract]
+  # Tenure bands in months: each number is the last month of a band, the last band is
+  # open-ended. These are the bands of the engineered tenure_group feature:
+  # 0-12, 13-24, 25-36, 37-48, 49-60, 61+.
+  tenure_band_edges: [12, 24, 36, 48, 60]
+  # A group is judged against the whole training split only when it has at least this
+  # many churners AND this many non-churners; smaller groups are reported, not judged,
+  # because their intervals are too wide to say anything.
+  min_churners: 30
+
 inference:
   # Milestone 6: the deployable model (src/models/train.py packages it,
   # src/models/predict.py loads it). One joblib file holds the COMPLETE fitted

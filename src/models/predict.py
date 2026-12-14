@@ -395,20 +395,49 @@ class PreparedInput:
     dropped_columns: list[str] = field(default_factory=list)        # input columns the model does not use
 
 
-def _to_frame(records: Any) -> pd.DataFrame:
+def _to_frame(records: Any, required: Sequence[str] = ()) -> pd.DataFrame:
+    """One row per record. In a list of dicts, each record must hold every ``required`` column itself.
+
+    Without that check a record missing a key would borrow the column from the other records in the
+    batch and be scored with the value imputed, while the same record alone is rejected for a missing
+    column. A missing column is rejected either way; a missing *value* is written as a blank or None.
+    """
     if isinstance(records, pd.DataFrame):
         return records.copy()
+    # dtype=object: no type inference. Every cell is converted one by one below, by this module's
+    # rules; inference adds nothing and crashes on an integer beyond float range (OverflowError).
     if isinstance(records, Mapping):
-        return pd.DataFrame([dict(records)])
+        return pd.DataFrame([dict(records)], dtype=object)
     if isinstance(records, Iterable) and not isinstance(records, str | bytes):
         rows = list(records)
         bad = [i for i, row in enumerate(rows) if not isinstance(row, Mapping)]
         if bad:
             raise InvalidInputError([f"record {i} is not a mapping of column -> value" for i in bad])
-        return pd.DataFrame([dict(row) for row in rows])
+        absent = [(i, [c for c in required if c not in row]) for i, row in enumerate(rows)]
+        if len(rows) > 1 and any(columns for _, columns in absent):
+            raise InvalidInputError([f"record {i}: missing required columns: {columns}"
+                                     for i, columns in absent if columns])
+        return pd.DataFrame([dict(row) for row in rows], dtype=object)
     raise InvalidInputError([
         f"expected a DataFrame, a dict or a list of dicts, got {type(records).__name__}"
     ])
+
+
+MAX_VALUE_SHOWN = 80   # characters of an input value quoted in an error message
+
+
+def _shown(value: Any) -> str:
+    """The value as quoted in an error message: its repr, shortened; never itself an error.
+
+    Python refuses to print an integer of more than 4,300 digits, and a pasted document as a cell
+    value would swamp the message.
+    """
+    try:
+        text = repr(value)
+    except ValueError:
+        digits = int(value.bit_length() * math.log10(2)) + 1 if isinstance(value, int) else 0
+        return f"<an integer of about {digits:,} digits>" if digits else f"<unprintable {type(value).__name__}>"
+    return text if len(text) <= MAX_VALUE_SHOWN else text[: MAX_VALUE_SHOWN - 3] + "..."
 
 
 def _is_missing(value: Any) -> bool:
@@ -424,7 +453,10 @@ def _as_number(value: Any) -> float | None:
     if isinstance(value, bool | np.bool_):
         return None
     if isinstance(value, numbers.Real):
-        return float(value)
+        try:
+            return float(value)
+        except OverflowError:      # an integer beyond float range: reported as not finite
+            return math.inf if value > 0 else -math.inf
     if isinstance(value, str):
         try:
             return float(value.strip())
@@ -439,10 +471,13 @@ def _as_category(value: Any) -> str | None:
         return value.strip()
     if isinstance(value, bool | np.bool_):
         return None
-    if isinstance(value, numbers.Integral):
-        return str(int(value))
-    if isinstance(value, numbers.Real) and float(value).is_integer():
-        return str(int(value))
+    try:
+        if isinstance(value, numbers.Integral):
+            return str(int(value))
+        if isinstance(value, numbers.Real) and float(value).is_integer():
+            return str(int(value))
+    except (OverflowError, ValueError):   # beyond float range, or too many digits to print
+        return None
     return None
 
 
@@ -484,8 +519,8 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
     ``records`` may be a DataFrame, one dict, or a list of dicts. The output keeps
     the input's row labels (DataFrame index, or 0..n-1).
     """
-    frame = _to_frame(records)
     feature_columns = list(bundle["feature_columns"])
+    frame = _to_frame(records, feature_columns)
     numerical = list(bundle["numerical_features"])
     identifier = bundle["identifier_column"]
     policy = bundle["input_policy"]
@@ -505,7 +540,12 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
     dropped = [c for c in frame.columns if c not in feature_columns and c != identifier]
     if dropped:
         logger.info("ignoring columns the model does not use: %s", dropped)
-    ids = frame[identifier].astype(str) if identifier in frame.columns else None
+    ids = None
+    if identifier in frame.columns:
+        try:
+            ids = frame[identifier].astype(str)
+        except ValueError:   # e.g. an integer with more digits than Python will print
+            raise InvalidInputError([f"{identifier} must be text or a printable number"]) from None
 
     features = pd.DataFrame(index=frame.index)
     for column in feature_columns:
@@ -518,14 +558,14 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
                     continue
                 number = _as_number(value)
                 if number is None:
-                    problems.append(f"row {label!r}: {column}={value!r} is not a number")
+                    problems.append(f"row {label!r}: {column}={_shown(value)} is not a number")
                 elif not math.isfinite(number):
-                    problems.append(f"row {label!r}: {column}={value!r} is not finite")
+                    problems.append(f"row {label!r}: {column}={_shown(value)} is not finite")
                 elif number < 0:
-                    problems.append(f"row {label!r}: {column}={value!r} is negative")
+                    problems.append(f"row {label!r}: {column}={_shown(value)} is negative")
                 elif not limits[column][0] <= number <= limits[column][1]:
                     low, high = limits[column]
-                    problems.append(f"row {label!r}: {column}={value!r} is outside the accepted range [{low:g}, {high:g}]")
+                    problems.append(f"row {label!r}: {column}={_shown(value)} is outside the accepted range [{low:g}, {high:g}]")
                 values.append(number if number is not None and math.isfinite(number) else np.nan)
             features[column] = pd.Series(values, index=frame.index, dtype="float64")
         else:
@@ -538,7 +578,7 @@ def prepare_input(records: Any, bundle: Mapping[str, Any]) -> PreparedInput:
                     continue
                 text = _as_category(value)
                 if text is None:
-                    problems.append(f"row {label!r}: {column}={value!r} is not a category label")
+                    problems.append(f"row {label!r}: {column}={_shown(value)} is not a category label")
                     values.append(np.nan)
                 else:
                     values.append(canonical_category(text, aliases, levels))
@@ -608,7 +648,10 @@ def apply_calibration(calibration: Mapping[str, Any], score: Sequence[float] | n
         raise ValueError(f"unsupported calibration method {calibration.get('method')!r}")
     epsilon = float(calibration.get("clip_epsilon", CALIBRATION_EPSILON))
     z = float(calibration["slope"]) * score_log_odds(score, epsilon) + float(calibration["intercept"])
-    return 1.0 / (1.0 + np.exp(-z))
+    # A very negative z overflows exp to inf, and 1 / (1 + inf) is exactly 0, the right limit: the
+    # overflow is expected, so it must not warn. Found by tests/test_properties.py.
+    with np.errstate(over="ignore"):
+        return 1.0 / (1.0 + np.exp(-z))
 
 
 def assign_risk_bands(

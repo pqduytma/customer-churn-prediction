@@ -18,3 +18,5 @@ nbconvert>=7,<8
 # Testing
 pytest>=8,<9
 pytest-cov>=5,<7
+# Property-based tests (tests/test_properties.py); test-only
+hypothesis>=6.100,<7

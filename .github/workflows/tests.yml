@@ -1,12 +1,18 @@
-# Continuous integration. Two jobs:
-#   tests          every push / pull request: download the public dataset (SHA-256
-#                  pinned), freeze the split, run the whole suite. The real-data
-#                  tests run here instead of skipping; the real-artifact tests skip
+# Continuous integration. Three jobs:
+#   tests          every push / pull request, on Ubuntu AND Windows (development happens on
+#                  Windows): download the public dataset (SHA-256 pinned), freeze the split,
+#                  run the whole suite with the exact versions in requirements-lock.txt. The
+#                  real-data tests run here instead of skipping; the real-artifact tests skip
 #                  because no model is trained in this job.
-#   full-pipeline  manual or weekly: train -> evaluate -> calibrate -> package -> whole suite,
-#                  so the packaged-artifact tests run too, show how the
+#   latest-deps    weekly or manual: the same, but with the NEWEST versions requirements.txt
+#                  allows instead of the locked ones, so a library release that breaks the
+#                  project (or adds a warning, which the suite treats as an error) is seen
+#                  before the lock file is bumped. It does not block pushes.
+#   full-pipeline  manual or weekly: train -> evaluate -> calibrate -> subgroups -> package ->
+#                  whole suite, so the packaged-artifact tests run too, show how the
 #                  regenerated reports differ from the committed ones, and fail
 #                  if the new model is worse than the committed one (quality gate).
+# The notebooks have their own workflow (notebooks.yml).
 name: tests
 
 on:
@@ -19,10 +25,22 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash           # the same commands on Ubuntu and Windows (Git Bash), stopping at the first error
+
+env:
+  HYPOTHESIS_PROFILE: ci  # more examples per property-based test (tests/conftest.py)
+
 jobs:
   tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    name: tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false    # a Windows-only failure must not hide the Ubuntu result, or the reverse
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -40,6 +58,32 @@ jobs:
       - name: Freeze the split and run the leakage audit
         run: python scripts/prepare_data.py
       - name: Tests with coverage
+        run: pytest --cov=src --cov-report=term-missing --cov-fail-under=90
+
+  latest-deps:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"    # the locked Python, so only the libraries change
+      - name: Install the newest versions requirements.txt allows
+        run: |
+          python -m pip install --upgrade pip
+          pip install --upgrade --upgrade-strategy eager -r requirements.txt
+          pip install -e . --no-deps
+      - name: Versions that differ from the lock file (information only)
+        run: |
+          pip freeze --exclude-editable | sort -f > "$RUNNER_TEMP/now.txt"
+          grep -v '^#' requirements-lock.txt | sort -f > "$RUNNER_TEMP/locked.txt"
+          diff "$RUNNER_TEMP/locked.txt" "$RUNNER_TEMP/now.txt" || true
+      - name: Download and verify the dataset
+        run: python scripts/download_data.py
+      - name: Freeze the split and run the leakage audit
+        run: python scripts/prepare_data.py
+      - name: Tests with coverage (warnings are errors, so deprecations fail here first)
         run: pytest --cov=src --cov-report=term-missing --cov-fail-under=90
 
   full-pipeline:
@@ -66,11 +110,12 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/baseline"
           cp reports/metrics/evaluation_run.json reports/metrics/calibration_run.json "$RUNNER_TEMP/baseline/"
-      - name: Train, evaluate, calibrate, package
+      - name: Train, evaluate, calibrate, subgroups, package
         run: |
           python scripts/train_models.py
           python scripts/evaluate_models.py
           python scripts/calibrate_model.py
+          python scripts/evaluate_subgroups.py
           python scripts/package_model.py
       - name: Whole suite, including the packaged-artifact tests
         run: pytest --cov=src --cov-report=term-missing

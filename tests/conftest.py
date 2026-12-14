@@ -7,8 +7,18 @@ import matplotlib
 # interpreter intermittently failed on Windows when many figures were created in one session.
 matplotlib.use("Agg")
 
+import os  # noqa: E402
+
 import pandas as pd  # noqa: E402
 import pytest
+from hypothesis import settings
+
+# Property-based tests (tests/test_properties.py). No deadline: a slow first call (model warm-up,
+# a busy CI runner) is not a failure. "ci" tries more examples per rule; select it with
+# HYPOTHESIS_PROFILE=ci. A failure prints the smallest input that breaks the rule.
+settings.register_profile("dev", deadline=None, max_examples=100)
+settings.register_profile("ci", deadline=None, max_examples=300)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 from src.config import ProjectConfig, SchemaConfig, get_config
 

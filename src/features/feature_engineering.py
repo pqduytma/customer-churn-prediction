@@ -159,7 +159,11 @@ class ChurnFeatureEngineer(BaseEstimator, TransformerMixin):
 
         if self.collapse_no_service_levels:
             for column in COLLAPSIBLE_COLUMNS:
-                out[column] = out[column].replace(NO_SERVICE_LEVELS)
+                # mask, not replace: replace on a column that is entirely missing (one customer with a
+                # blank) downcasts it and warns, a pandas behaviour deprecated for pandas 3. The result is
+                # the same; the column keeps its object dtype. Found by tests/test_properties.py.
+                values = out[column]
+                out[column] = values.mask(values.isin(list(NO_SERVICE_LEVELS)), values.map(NO_SERVICE_LEVELS))
         return out
 
     def get_feature_names_out(self, input_features=None) -> np.ndarray:

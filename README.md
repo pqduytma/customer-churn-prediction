@@ -120,7 +120,7 @@ Full profile: [`reports/data_investigation.md`](reports/data_investigation.md).
 | Configuration | PyYAML (`configs/config.yaml` → validated frozen dataclasses in `src/config.py`) |
 | Visualisation | matplotlib, seaborn |
 | Exploration | Jupyter Notebook (executed notebooks, outputs saved) |
-| Testing | pytest 8, pytest-cov; GitHub Actions ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) |
+| Testing | pytest 8, pytest-cov, Hypothesis 6 (property-based tests); GitHub Actions on Ubuntu and Windows ([`.github/workflows/`](.github/workflows/)) |
 
 Version ranges are in [`requirements.txt`](requirements.txt); the exact versions
 behind every committed result are in [`requirements-lock.txt`](requirements-lock.txt).
@@ -146,6 +146,9 @@ The model artifact also records the versions it was built with.
         src/models/calibrate.py: sigmoid calibrator + risk bands from the same out-of-fold TRAINING scores
                                 ─► then one reporting pass over the test split (nothing fed back)
                                                               │ reports/metrics/calibration_run.json
+        src/models/subgroups.py: recall, precision, calibration per subgroup on the same out-of-fold
+                                TRAINING scores (reports only; the test split is not read)
+                                                              │
         src/models/persistence.py: recommended pipeline + threshold + schema + input policy + calibrator
                                 + risk bands (no refit; refuses a pipeline or calibration that does not
                                 match the evaluated pipeline)
@@ -163,7 +166,7 @@ used by the scripts, the notebooks and the tests.
 ```
 configs/config.yaml        paths, dataset URL + SHA-256, schema, seed, split, preprocessing,
                            feature engineering, training grid, evaluation rule, calibration and
-                           risk bands, inference
+                           risk bands, quality gate, subgroups, inference
 src/                       the package (import as `src.…`)
   config.py                loads and validates configs/config.yaml
   data/load_data.py        loads the raw CSV as-is (blanks kept visible), file_sha256
@@ -184,15 +187,18 @@ src/                       the package (import as `src.…`)
   models/monitor.py        calibration check, recalibration and churn-rate adjustment for new customers
   models/quality_gate.py   fails the CI pipeline when the new model is worse than the committed one
   models/calibration_report.py  writes reports/calibration_report.md
+  models/subgroups.py      recall, precision and calibration per subgroup (out-of-fold training predictions)
+  models/subgroup_report.py  writes reports/subgroup_report.md
   models/predict.py        load + verify + validate the artifact, input checks, predict, CLI
 scripts/                   one command per step (thin wrappers, see sections 7-11)
 notebooks/                 01 exploration, 02 preprocessing/EDA, 03 feature engineering (executed)
-tests/                     pytest suite, one file per module + test_integration.py
+tests/                     pytest suite, one file per module + test_integration.py + test_properties.py (Hypothesis)
 data/raw/, data/processed/ downloaded and derived data (git-ignored; split_manifest.json committed)
 models/                    fitted pipelines and the packaged artifact (git-ignored)
 reports/                   generated reports, figures and metric tables (committed)
 docs/                      milestone reports 1-7, the Milestone 8 audit and PROJECT_CONTEXT.md
-.github/workflows/         CI: tests on every push; full train -> calibrate -> package pipeline + quality gate weekly/manual
+.github/workflows/         CI: tests on Ubuntu and Windows on every push; weekly/manual: tests on the newest allowed
+                           versions, full train -> calibrate -> package pipeline + quality gate, notebook smoke runs
 requirements.txt           version ranges;  requirements-lock.txt: exact versions used
 LICENSE                    MIT, for the code and docs (not the dataset)
 ```
@@ -356,6 +362,33 @@ onto a probability scale and groups customers into risk bands:
 Outputs: [`reports/calibration_report.md`](reports/calibration_report.md),
 `reports/metrics/calibration_run.json`, `calibration_comparison.csv`,
 `calibration_reliability.csv`, `risk_bands.csv`, and two figures.
+
+### Subgroup evaluation
+
+```powershell
+python scripts/evaluate_subgroups.py
+```
+
+Same as `python -m src.models.subgroups`; needs the evaluation outputs (about
+15 s). Does the packaged model work as well for every kind of customer? For each
+group in `subgroups:` in the config (gender, senior status, contract type and the
+six tenure bands of `tenure_group`) it reports recall, precision and calibration
+with 95% intervals: Wilson intervals for proportions, a Wald interval for the
+calibration slope, and the within-group ROC-AUC with a Hanley-McNeil interval as
+context.
+
+It uses the **out-of-fold training predictions**, recomputed and checked against
+the evaluation record as in the calibration step, and the packaged sigmoid
+cross-fitted on them. It never reads the test split, which has already been read
+twice. A group is judged when it has at least 30 churners and 30 non-churners. Its
+calibration drifts by the same rule as the refit check and monitoring. Recall or
+precision intervals that exclude the whole-split value are reported separately,
+because one shared threshold produces them wherever churn rates differ. The stage
+only reports: nothing it computes changes the model, the threshold or the bands.
+
+Outputs: [`reports/subgroup_report.md`](reports/subgroup_report.md),
+`reports/metrics/subgroup_metrics.csv`, `subgroup_run.json` and
+`reports/figures/subgroup_metrics.png`.
 
 ### Keeping the probabilities calibrated
 
@@ -539,6 +572,24 @@ expected calibration error 0.021 (uncalibrated: 0.136), Brier score 0.136
 (0.160), ROC-AUC unchanged at 0.843. In all 10 equal-size test bins the
 predicted rate lies inside the 95% interval of the observed one.
 
+**Subgroups ([report](reports/subgroup_report.md); out-of-fold training
+predictions, 5,634 customers, not the test split).**
+- **Calibration holds in all 13 groups.** No group's probabilities drift by the
+  refit-check rule. The largest gap is tenure 25-36 months: 23.2% predicted vs
+  20.9% observed [18.0%, 24.2%], beyond 0.02 but inside the interval.
+- **Gender makes no difference:** recall 79.0% for women and 77.8% for men,
+  precision 53.4% and 53.7%, with overlapping intervals.
+- **Recall follows the churn rate of the group**, because one threshold
+  applies to everyone. Seniors churn more (41% vs 24%) and get higher recall
+  (86.5% vs 75.6%). Recall is 88.1% on month-to-month contracts, 3.1% on one-year
+  contracts (4 of 130 churners flagged) and 0% on two-year contracts (0 of 39). By
+  tenure it falls from 91.1% in the first year to 19.5% after 60 months.
+- **Long-contract churners are almost never flagged:** 169 churners, 11.3% of all
+  churners, are on one- or two-year contracts, and 4 of them are flagged. Their
+  probabilities are still calibrated (10.6% vs 11.1% and 3.3% vs 2.9%
+  observed), so they can be ranked by `churn_probability` within their group. A
+  separate offer or threshold for them is a business decision, not a model fix.
+
 ## 13. Testing
 
 ```powershell
@@ -553,18 +604,26 @@ pytest --cov=src --cov-report=term-missing
 pytest -m integration
 ```
 
-**Latest local result (2026-12-13, after the testing improvements, warnings as errors):** **620 passed, 0 failed, 0 skipped** in 633 s, with **98% line coverage** of `src/` (16 of them are the integration tests, 32 the behavioural tests). Before them it was 561 passed (97%); after the Milestone 8 fixes, 434 passed in 249 s.
+**Latest local result (2026-12-14, after the priority-2 testing work, warnings as errors):** **662 passed, 0 failed, 0 skipped** in 350 s, with **98% line coverage** of `src/` (16 of them are the integration tests, 32 the behavioural tests, 13 the property-based tests). Before it, 620 passed (98%); after improvement 2, 561 passed (97%); after the Milestone 8 fixes, 434 passed in 249 s.
 
-**Continuous integration** ([`.github/workflows/tests.yml`](.github/workflows/tests.yml), Ubuntu,
-Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
-- `tests`, on every push and pull request: downloads and verifies the dataset,
-  freezes the split and runs the suite with a 90% coverage floor. Latest
-  result (2026-12-14, with the testing improvements, warnings as errors): 584
-  passed, 36 skipped, 98% coverage.
-  The 36 skips are the packaged-model and behavioural tests, because this job
-  trains no model.
+**Continuous integration** ([`.github/workflows/tests.yml`](.github/workflows/tests.yml),
+Python 3.12) has three jobs, plus a notebook workflow:
+- `tests`, on every push and pull request, **on Ubuntu and on Windows** (where
+  development happens), with the exact versions from `requirements-lock.txt`:
+  downloads and verifies the dataset, freezes the split and runs the suite with a
+  90% coverage floor. Latest Ubuntu result (2026-12-14, before the priority-2
+  work): 584 passed, 36 skipped, 98% coverage. The 36 skips are the
+  packaged-model and behavioural tests, because this job trains no model. The
+  Windows job has not run on GitHub yet.
+- `latest-deps`, weekly (Mondays 05:00 UTC) or started by hand: the same tests
+  with the **newest versions `requirements.txt` allows** instead of the locked
+  ones, so a library release that breaks the project, or adds a warning (an
+  error here), is caught before the lock file is bumped. It first lists the
+  versions that differ from the lock. A dry run on 2026-12-14 found 12, all on
+  the Jupyter side (e.g. nbconvert 7.17.2 -> 7.18.0); the core libraries are
+  already at the top of their allowed ranges. Not run on GitHub yet.
 - `full-pipeline`, weekly (Mondays 05:00 UTC) or started by hand: also trains,
-  evaluates, calibrates and packages the model, runs the whole suite, and ends
+  evaluates, calibrates, evaluates the subgroups and packages the model, runs the whole suite, and ends
   with the **model quality gate** (below), which fails the job if the new model
   is worse than the committed one. Latest result (2026-12-14, the first run
   with the gate): **620 passed, 0 skipped** in 16 minutes, warnings as errors,
@@ -577,6 +636,12 @@ Python 3.12, exact versions from `requirements-lock.txt`) has two jobs:
   in 7 lines (the Python version and full-precision values; the job lists only
   which files changed). The earlier runs (2026-12-13: 561, 523 passed;
   2026-12-09: 434 passed) matched too.
+- [`notebooks.yml`](.github/workflows/notebooks.yml): runs notebooks 01 and 02
+  from top to bottom every Monday (06:00 UTC), and notebook 03, which takes
+  several minutes, only when started by hand. The executed copies go to a
+  temporary folder, so the committed notebooks never change. Locally (2026-12-14)
+  01 and 02 ran in 21 s and 27 s and saved byte-identical figures. Not run on
+  GitHub yet.
 
 **Model quality gate** (`python scripts/check_model_quality.py --baseline DIR`).
 Before the pipeline overwrites them, the job copies the committed
@@ -608,10 +673,52 @@ directional tests fail. They skip when no model is packaged.
 suite runs warning-free, and a new deprecation or numerical warning fails the
 test that raised it.
 
+**Property-based tests** (`tests/test_properties.py`, the
+[Hypothesis](https://hypothesis.readthedocs.io) library, test-only). Instead of
+chosen examples, each test states a rule and Hypothesis generates 100 inputs per
+rule (300 in CI, `HYPOTHESIS_PROFILE=ci`), shrinking any failure to the smallest
+input that breaks it:
+- **any input record** (valid values in CSV or API formats, mixed with blanks,
+  NaN, infinities, huge numbers, random text, lists, booleans, missing and extra
+  columns) either scores or raises the project's own `InvalidInputError`, never
+  another exception; what scores has a score and a probability in [0, 1], a valid
+  band and a prediction that matches the threshold; a customer scores the same
+  alone or in a batch;
+- **the calibrator** is increasing and stays in [0, 1] for any positive slope
+  and intercept, strictly increasing wherever float64 can show it, and a model
+  whose slope is not positive and finite is refused on load;
+- **the risk bands**, for any valid band layout, calibrator and threshold, cover
+  0-1 in order, put each customer in exactly one band that contains their
+  probability, never put a higher score in a lower band, and "decision band or
+  above" is exactly the customers the threshold flags.
+
+They found four real problems, now fixed in `src/`:
+- a **number too large for a float** anywhere in a record (e.g. `10**400`)
+  crashed with `OverflowError` inside pandas; the input frame is now built without
+  type inference, the value is reported as not finite, and an integer too long
+  to print is quoted in the message as "an integer of about N digits";
+- a **blank in an add-on service column of a single customer** raised a pandas
+  `FutureWarning` (a downcast that pandas 3 removes) in the feature engineer; the
+  "No ... service" levels are now collapsed without it, with identical results;
+- **in a list of records, a record missing a column** borrowed it from the other
+  records and was scored with the value imputed, while the same record alone was
+  rejected. It is now rejected in a batch too (`record 1: missing required
+  columns: ['tenure']`); a missing *value* (`None` or blank) is still imputed;
+- **the calibrator warned on overflow** for extreme parameters (e.g. slope 52 on
+  a score of 0). The result, exactly 0, was right; the overflow no longer warns.
+
+None of them changes a score on valid input. This was checked on training
+data only, without reading the test split again: the old and new feature engineer give identical frames on all 5,634
+training customers for every feature setting (and the packaged Random Forest
+has no feature-engineering step); `predict()` on all 5,634 training customers
+matches the bare pipeline exactly; the §11 example reproduces its score and
+probability to the last digit; and the subgroup stage's recomputed out-of-fold
+scores reproduce the evaluation record exactly.
+
 The suite has one file per module (data loading, validation, cleaning,
 preparation, leakage audit, preprocessing, EDA, training, evaluation,
-persistence, calibration, monitoring, quality gate, model behaviour) plus
-`tests/test_integration.py`. The integration test runs the
+persistence, calibration, monitoring, quality gate, model behaviour, subgroups)
+plus `tests/test_integration.py` and `tests/test_properties.py`. The integration test runs the
 complete workflow in a temporary folder: raw CSV → load → validate → clean +
 split + leakage audit → train → evaluate → package → reload → predict on raw
 records. It then checks that inference on the raw held-out rows reproduces the
@@ -661,6 +768,8 @@ All committed under `reports/` and regenerated by the command shown.
 | [`reports/calibration_report.md`](reports/calibration_report.md) | `scripts/calibrate_model.py` | calibrator, method comparison, reliability, risk bands, limitations |
 | `reports/metrics/calibration_comparison.csv`, `calibration_reliability.csv`, `risk_bands.csv`, `calibration_run.json` | `scripts/calibrate_model.py` | calibration metrics per method and split, reliability bins, band tables, run record |
 | `reports/figures/calibration_reliability.png`, `risk_bands.png` | `scripts/calibrate_model.py` | reliability diagram, churn rate per band |
+| [`reports/subgroup_report.md`](reports/subgroup_report.md) | `scripts/evaluate_subgroups.py` | recall, precision and calibration per gender, senior status, contract and tenure band |
+| `reports/metrics/subgroup_metrics.csv`, `subgroup_run.json`, `reports/figures/subgroup_metrics.png` | `scripts/evaluate_subgroups.py` | one row per group with every interval; run record; the figure |
 | `reports/figures/01_*.png` | `notebooks/01_data_exploration.ipynb` | raw distributions and target |
 | `reports/figures/02_*.png` | `notebooks/02_data_preprocessing.ipynb` | EDA on the training split (14 figures) |
 | `reports/figures/03_*.png` | `notebooks/03_feature_engineering.ipynb` | engineered-feature churn rates |
@@ -700,8 +809,12 @@ Not committed:
 - **Pickle-based artifact.** It is tied to scikit-learn 1.7.2 (other versions
   are refused) and must come from a trusted source. Re-packaging gives
   different bytes but identical predictions.
-- **No fairness review.** `gender` and `SeniorCitizen` are features, and no
-  subgroup performance analysis has been done.
+- **Subgroups: calibrated everywhere, flagged unevenly.** `gender` and
+  `SeniorCitizen` are features. Out of fold, the probabilities are calibrated in
+  every gender, senior-status, contract and tenure group, and gender changes
+  nothing measurable. But one threshold flags almost no long-contract churners
+  (4 of 169), so recall depends heavily on the group (§12). The analysis looks at
+  one dimension at a time, and it uses training data only.
 - **Dataset licence.** The dataset licence is not stated separately from the
   source repository's Apache-2.0 licence (§3).
 
@@ -711,16 +824,15 @@ Not committed:
 - Add gradient boosting (XGBoost, LightGBM, or scikit-learn's `HistGradientBoostingClassifier`) as a third candidate.
 - Add explanations per prediction (e.g. SHAP or permutation importance) for the
   retention team.
-- Subgroup (fairness) evaluation by gender, senior status and contract.
+- Decide how to reach the churners on one- and two-year contracts, whom one
+  threshold almost never flags (§12): a separate threshold or offer, ranked by
+  `churn_probability` within the group.
 - Serve `predict()` behind a small API (e.g. FastAPI) with input-schema
   validation, and monitor input drift and unseen-category rates; schedule
   `monitor_calibration.py check` once outcomes arrive.
 - Use a non-pickle model format (skops or ONNX) and track experiments (MLflow).
-- Further testing: subgroup evaluation on out-of-fold training predictions,
-  property-based tests (Hypothesis) for input handling and the band logic, a
-  Windows CI job and a weekly job on the newest allowed dependency versions,
-  weekly notebook smoke runs, and mutation testing of the input checks, band
-  assignment and drift rules.
+- Further testing: mutation testing of the input checks, band assignment and
+  drift rules, and a loose performance budget for scoring.
 
 ## 17. Calibration and monitoring in brief
 
@@ -811,8 +923,10 @@ the reasoning (details: §13).
 the gap. The gaps were in *kinds* of testing. The most important was that CI
 could pass while the model got worse. Four additions closed the biggest gaps:
 a model quality gate, behavioural tests on the trained model, tests for the
-command-line entry points, and warnings treated as errors. The suite now has
-620 tests at 98% coverage.
+command-line entry points, and warnings treated as errors. A second round
+(priority 2) added a subgroup evaluation, property-based tests, Windows and
+newest-dependency CI jobs, and notebook smoke runs. The suite now has
+662 tests at 98% coverage.
 
 ### What was tested before, and what was missing
 
@@ -832,6 +946,16 @@ command-line entry points, and warnings treated as errors. The suite now has
 | **Behavioural tests** | On six made-up customers: longer contracts, longer tenure and support services must not raise the score; gender, customer ID, batch size and row order must not matter | 32 tests; all 22 directional ones fail on a deliberately reversed model |
 | **Command-line tests** | Run the train, evaluate and calibrate entry points on small synthetic runs | Closed most of the remaining uncovered lines |
 | **Warnings are errors** | Any warning fails the test that raised it | The suite was already warning-free, locally and in CI |
+
+### Priority 2: broader confidence (2026-12-14)
+
+| Addition | What it does | Result |
+|---|---|---|
+| **Subgroup evaluation** | Recall, precision and calibration per gender, senior status, contract and tenure band, with 95% intervals, on out-of-fold training predictions (§9, §12) | Calibrated in all 13 groups; gender makes no difference; one threshold flags 4 of 169 long-contract churners |
+| **Property-based tests** | Hypothesis generates hundreds of inputs per rule: any record scores or raises `InvalidInputError`; the calibrator is increasing for any positive slope; the bands cover 0-1 in order and match the flagged customers | 13 tests; found and fixed 4 real problems, e.g. a crash on a number too large for a float |
+| **Windows CI** | The `tests` job also runs on Windows, where development happens | Not run on GitHub yet |
+| **Newest-dependency CI** | Weekly tests with the newest versions `requirements.txt` allows | Not run on GitHub yet |
+| **Notebook smoke runs** | Notebooks 01 and 02 weekly, 03 on manual runs | 21 s and 27 s locally; not run on GitHub yet |
 
 ### Principles behind the choices
 
@@ -854,6 +978,13 @@ command-line entry points, and warnings treated as errors. The suite now has
 - **Why made-up customers, not real ones?** Real held-out customers are the
   test split, which has already been read twice. Made-up customers test what
   the model learned without touching it.
-- **What is not tested yet?** Fairness across subgroups, property-based
-  testing, Windows and newest-dependency CI jobs, notebooks in CI, and
-  mutation testing. These are listed under §16.
+- **What is not tested yet?** Mutation testing and a performance budget (§16).
+  The subgroup evaluation looks at one dimension at a time, on training data.
+- **Why subgroups on training data, not the test split?** The test split has
+  been read twice already. Out-of-fold predictions score every training customer
+  with a model that never saw them, so they are honest, and there are four times
+  as many of them, which narrows every interval.
+- **Different recall per group: is the model unfair?** Not by itself. With one
+  threshold, a group that churns less has fewer customers above it. What must
+  hold in every group is calibration, so that a 20% risk means 20% for anyone,
+  and it does. Who to target is a business choice the report makes visible.

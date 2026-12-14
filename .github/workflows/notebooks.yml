@@ -1,0 +1,55 @@
+# Smoke test for the notebooks: do they still run from top to bottom?
+#   weekly   notebooks 01 and 02 (data exploration and preprocessing; under a minute each)
+#   manual   the same, plus notebook 03 (feature engineering), which runs cross-validation
+#            and takes several minutes
+# The executed copies go to a temporary folder, so the committed notebooks and their saved
+# outputs are never changed. Nothing imports the notebooks; this only catches a notebook
+# broken by a change in src/ or in a library. The figures they save are overwritten in this
+# job's checkout only.
+name: notebooks
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"   # Mondays 06:00 UTC, an hour after the weekly tests
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  notebooks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+      - name: Install exact dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-lock.txt
+          pip install -e . --no-deps
+      - name: Data (notebooks 01 and 02 read the raw file; 03 reads the frozen training split)
+        run: |
+          python scripts/download_data.py
+          python scripts/prepare_data.py
+      - name: Notebooks 01 and 02
+        run: |
+          for notebook in 01_data_exploration 02_data_preprocessing; do
+            jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=600 \
+              --ExecutePreprocessor.kernel_name=python3 --output-dir "$RUNNER_TEMP/notebooks" \
+              "notebooks/$notebook.ipynb"
+          done
+      - name: Notebook 03 (several minutes; manual runs only)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=1800 \
+            --ExecutePreprocessor.kernel_name=python3 --output-dir "$RUNNER_TEMP/notebooks" \
+            notebooks/03_feature_engineering.ipynb

@@ -29,3 +29,6 @@ Thumbs.db
 # reports/metrics/training_run.json documents exactly how.
 models/*
 !models/.gitkeep
+
+# Hypothesis example database (tests/test_properties.py)
+.hypothesis/

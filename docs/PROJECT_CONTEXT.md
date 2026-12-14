@@ -4,7 +4,7 @@ Read this first when you resume work on this project, whether you are a person
 or an AI assistant. It records what has been built, the decisions taken and
 why, the rules the code follows, and what comes next.
 
-*Last updated: 2026-12-14, after improvement 3 (testing priority 1, `5cb8d75`; full-pipeline CI and quality gate passed). Improvement 2 (refit check and calibration monitoring) is `4cd29e1`. Improvement 1 (calibration and risk bands) is `0800886`. Milestone 8 awaits approval.*
+*Last updated: 2026-12-14, after improvement 4 (testing priority 2: subgroup evaluation, Hypothesis property tests, Windows and newest-dependency CI, notebook smoke runs; done locally, not yet committed or run in CI). Improvement 3 (testing priority 1) is `5cb8d75`; full-pipeline CI and quality gate passed. Improvement 2 (refit check and calibration monitoring) is `4cd29e1`. Improvement 1 (calibration and risk bands) is `0800886`. Milestone 8 awaits approval.*
 
 ---
 
@@ -42,6 +42,7 @@ It is a portfolio project for a beginner-to-intermediate AI engineer.
 | After M8, improvement 1: calibration and risk bands | done; CI full-pipeline passed; not yet reviewed by the owner | `0800886` | `reports/calibration_report.md` |
 | After M8, improvement 2: calibration limitations (refit check, monitoring) | done; CI full-pipeline passed; not yet reviewed by the owner | `4cd29e1` | `reports/calibration_report.md` §6, §9 |
 | After M8, improvement 3: testing priority 1 (quality gate, behavioural tests, CLI tests, warnings as errors) | done; CI full-pipeline and quality gate passed; not yet reviewed by the owner | `5cb8d75` | README §13 |
+| After M8, improvement 4: testing priority 2 (subgroup evaluation, property tests, Windows + newest-dependency CI, notebook smoke runs) | done locally, 662 tests pass; not committed; the new CI jobs have not run | - | `reports/subgroup_report.md`, README §9, §12, §13, §18 |
 
 Other commits:
 - `3e25d2f` added this file;
@@ -51,7 +52,7 @@ Other commits:
 - `7759e08` and `3e9b053` updated the cited hashes after the two history rewrites (§10, Housekeeping);
 - `826d95d` moved CI to `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
 
-Test suite after improvement 3 (2026-12-13): **620 passed, 0 failed, 0 skipped** in 633 s locally, 98% line coverage of `src/`, warnings as errors. After improvement 2: 561 passed, 97%; after improvement 1: 523 passed, 96%. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
+Test suite after improvement 4 (2026-12-14): **662 passed, 0 failed, 0 skipped** in 350 s locally, 98% line coverage of `src/`, warnings as errors (Hypothesis "dev" profile, 100 examples per rule; the 13 property tests also passed with the "ci" profile, 300 examples). After improvement 3 (2026-12-13): 620 passed in 633 s, 98%. After improvement 2: 561 passed, 97%; after improvement 1: 523 passed, 96%. After the Milestone 8 fixes: 434 passed in 249 s; after Milestone 7: 357 passed, 96%.
 On GitHub Actions, 2026-12-14, with the testing improvements (`5cb8d75`), warnings as errors:
 - `tests` job, push run 49129009057: passed (the first CI run with warnings as errors).
 - `full-pipeline` job, run by hand, 49178542968 (16 min): **620 passed, 0 skipped**, 98% coverage; its
@@ -130,7 +131,8 @@ Earlier counts: 336 after M6, 187 after M5, 156 after M4, 121 at `5440b4d`.
   `pythonpath = ["."]`.
 - Installed versions: pandas 2.3.3, numpy 2.5.5, scikit-learn 1.7.2, scipy 1.18.1,
   joblib 1.6.0, PyYAML 6.0.4, matplotlib 3.11.2, seaborn 0.13.2, pytest 8.4.2,
-  pytest-cov 6.3.0, notebook 7.6.6, nbconvert 7.17.2, ipykernel 7.4.0.
+  pytest-cov 6.3.0, hypothesis 6.173.2 (test-only, improvement 4), notebook 7.6.6, nbconvert 7.17.2,
+  ipykernel 7.4.0.
   `requirements.txt` holds version ranges, not exact pins.
 - Not installed yet: XGBoost and MLflow. Both are optional extensions (XGBoost was offered in M4 and not added).
 
@@ -208,6 +210,7 @@ configs/config.yaml            single source of truth: paths, URL + SHA-256, sch
                                selection rule), evaluation (threshold policy, bootstrap, decision rule),
                                calibration (method, comparisons, cross-fitting, bins, risk bands,
                                drift tolerance, recalibration minimum), quality_gate (floors, max drop),
+                               subgroups (columns, tenure band edges, min churners to judge),
                                inference (artifact name, model, threshold, reference rows)
 pyproject.toml                 package `src` (editable install); pytest settings and `integration` marker
 src/config.py                  load_config / get_config -> frozen ProjectConfig (validated)
@@ -235,6 +238,10 @@ src/models/monitor.py          improvement 2: read_labels, check_calibration, re
                                rebase_risk_bands, CLI main (check / recalibrate / adjust)
 src/models/quality_gate.py     improvement 3: read_snapshot, absolute_checks, baseline_checks, run_gate,
                                summary_markdown, CLI main (exit 0 pass / 1 fail)
+src/models/subgroups.py        improvement 4: tenure_bands, group_masks, group_metrics (Wilson / Hanley-McNeil /
+                               Wald intervals), judge (decision differences vs calibration drift), run_subgroups,
+                               plot_subgroups, save_subgroup_outputs, main
+src/models/subgroup_report.py  render/write reports/subgroup_report.md
 src/models/training_report.py  render/write reports/model_training_report.md
 src/models/evaluate.py         classification_metrics, threshold_curve, select_threshold, out_of_fold_probabilities,
                                bootstrap_metrics, decide, run_evaluation, plot_*, save_evaluation_outputs, main
@@ -243,17 +250,19 @@ src/models/predict.py          load_model (SHA-256 check, then unpickle), valida
                                apply_calibration, assign_risk_bands, predict, predict_one, CLI main;
                                errors InvalidInputError, ModelIntegrityError, ModelValidationError
 scripts/                       download_data, investigate_data, clean_data, prepare_data, train_models,
-                               evaluate_models, calibrate_model, package_model, predict, monitor_calibration,
-                               check_model_quality (thin wrappers)
+                               evaluate_models, calibrate_model, evaluate_subgroups, package_model, predict,
+                               monitor_calibration, check_model_quality (thin wrappers)
 notebooks/                     01_data_exploration, 02_data_preprocessing, 03_feature_engineering
                                (all executed, outputs saved; exploration only, nothing imports them)
-tests/                         620 tests: one file per area + test_integration.py (end-to-end workflow);
-                               conftest builds a synthetic raw frame from the real schema
+tests/                         662 tests: one file per area + test_integration.py (end-to-end workflow)
+                               + test_properties.py (Hypothesis); conftest builds a synthetic raw frame from
+                               the real schema and sets the Hypothesis profiles (dev 100 / ci 300 examples)
 reports/                       data_investigation.md, data_cleaning.md, data_validation_report.md,
                                model_training_report.md, model_evaluation_report.md, calibration_report.md,
+                               subgroup_report.md,
                                figures/ (01_*, 02_01..02_14, 03_*, confusion_matrix, roc_curve,
                                precision_recall_curve, threshold_analysis, calibration_reliability,
-                               risk_bands): 24 PNGs
+                               risk_bands, subgroup_metrics): 25 PNGs
 docs/                          milestone_1..7_report.md, this file
 README.md                      18 sections: overview ... future work, calibration and testing in brief; real commands and results
 data/raw/                      downloaded CSV (git-ignored)
@@ -267,10 +276,13 @@ reports/metrics/               M4: search_<model>.csv, cv_fold_scores.csv, cv_su
                                oof_threshold_curves.csv, evaluation_run.json
                                after M8: calibration_comparison.csv, calibration_reliability.csv,
                                risk_bands.csv, calibration_run.json
+                               improvement 4: subgroup_metrics.csv, subgroup_run.json
+.github/workflows/             tests.yml: tests (Ubuntu + Windows, every push), latest-deps and full-pipeline
+                               (weekly/manual); notebooks.yml: notebooks 01-02 weekly, 03 on manual runs
 ```
 
 Tests per file: `test_model_persistence` 253, `test_calibration` 56, `test_evaluation` 44, `test_training` 40, `test_preprocessing` 37,
-`test_model_behaviour` 32, `test_quality_gate` 23, `test_monitor` 22,
+`test_model_behaviour` 32, `test_subgroups` 29, `test_quality_gate` 23, `test_monitor` 22, `test_properties` 13,
 `test_data_validation` 25, `test_load_data` 17, `test_clean_data` 16, `test_integration` 16, `test_prepare_data` 14,
 `test_eda` 8, `test_leakage_audit` 8, `test_profile_data` 5, `test_download_data` 4.
 
@@ -348,6 +360,12 @@ Tests per file: `test_model_persistence` 253, `test_calibration` 56, `test_evalu
 | Recalibration writes a new artifact and never overwrites the one it read; pipeline, threshold and decisions unchanged (improvement 2) | replacing the production model stays a deliberate, reviewable step |
 | CI quality gate: absolute floors (test ROC-AUC 0.80, PR-AUC 0.60, ECE 0.05) plus at most a 0.01 fall vs the committed metrics; reads only the two run records (improvement 3) | a retrain could get worse and CI would still pass, since `git diff --stat` never fails; the gate turns reading logs by hand into a check. Limits are judgement calls below the current results |
 | Behavioural tests on made-up customers with a 0.02 tolerance and 0.10 minimum effects (improvement 3) | checks what the model learned without reading the test split; tolerances set after measuring the committed model (worst rise +0.008, smallest effects 0.159 and 0.26), and proven to fail on a reversed model (22 of 22 directional tests) |
+| Subgroup evaluation on out-of-fold **training** predictions, cross-fitted calibration, never the test split (improvement 4) | the test split was already read twice; OOF scores are honest (each customer scored by a fold model that never saw them) and four times as many, so intervals are narrower. Recomputed scores must reproduce the evaluation record exactly |
+| Subgroup findings in two kinds: calibration drift (the refit-check / monitoring rule) vs recall/precision intervals that exclude the whole-split value (improvement 4) | with one threshold and different churn rates, recall and precision *must* differ while calibration holds; reporting them as one "flag" would read base-rate differences as defects. Groups need >= 30 churners and non-churners to be judged |
+| Property-based tests with Hypothesis, test-only dependency, `deadline=None`, 100 examples locally / 300 in CI (improvement 4) | rules that must hold for every input (score or `InvalidInputError`; calibrator increasing; bands tile 0-1 and match the threshold) are cheaper to state than to enumerate; they found 4 real problems on the first runs |
+| A record in a list of dicts that lacks a column is rejected, like the same record alone (improvement 4) | it used to borrow the column from the batch and be scored with the value imputed, so the result depended on its neighbours. Missing *values* (None, blank) are still imputed. A behaviour change, made for consistency with the input policy; the owner may reverse it |
+| `prepare_input` builds the frame with `dtype=object` (improvement 4) | every cell is converted one by one by the project's own rules, so inference added nothing; it crashed on integers beyond float range |
+| `tests` CI job on Ubuntu and Windows; weekly `latest-deps` job on the newest versions `requirements.txt` allows (Python stays 3.12); notebooks 01-02 weekly, 03 on manual runs, executed to a temp folder (improvement 4) | development is on Windows; a library release should fail a non-blocking weekly job before the lock is bumped; notebooks are not imported by anything, so only running them shows they still work |
 | `filterwarnings = ["error"]` (improvement 3) | the suite was warning-free; pinned dependencies mean a third-party warning only arrives with a deliberate upgrade, the right moment to see it |
 | Chart colours: Retained = blue `#257de0`, Churned = orange `#f47230`, used consistently; correlations use a blue–grey–red diverging scale | follows the dataviz reference palette; the colours never swap between charts |
 
@@ -567,8 +585,45 @@ is_churn_risk = proba >= threshold
     reads correctly; 1 customer scores in 55 ms, 10,000 in 2.8 s. Duplicate customer IDs pass through
     silently: a policy decision for the owner (priority 3, item 11).
   - Remaining proposals (priority 2-3): subgroup evaluation on OOF training predictions, Hypothesis
-    property tests, Windows and newest-dependency CI jobs, notebook smoke runs, mutation testing,
-    a loose performance budget.
+    property tests, Windows and newest-dependency CI jobs, notebook smoke runs (all done in improvement 4),
+    mutation testing, a loose performance budget.
+- **After M8, improvement 4: testing priority 2 (2026-12-14; not committed).**
+  - *Subgroup evaluation* (`src/models/subgroups.py`, `subgroup_report.py`, `scripts/evaluate_subgroups.py`,
+    config `subgroups:`; ~15 s): gender, senior status, contract, 6 tenure bands (the `tenure_group` bands).
+    Recall/precision (Wilson), calibration-in-the-large and slope (Wald), within-group ROC-AUC
+    (Hanley-McNeil), 95%. OOF training scores recomputed and checked against `evaluation_run.json`;
+    sigmoid cross-fitted. **The test split is not read.** Added to the CI `full-pipeline` job after
+    calibration. Results (5,634 customers): **calibration holds in all 13 groups** (largest gap tenure 25-36:
+    23.2% vs 20.9% [18.0%, 24.2%], inside the interval); gender no difference (recall 79.0% vs 77.8%,
+    precision 53.4% vs 53.7%); recall follows the group churn rate: seniors 86.5% vs 75.6%, month-to-month
+    88.1%, one year 3.1% (4 of 130), two year 0% (0 of 39), tenure 0-12 91.1% down to 61+ 19.5%. So 169
+    churners (11.3%) are on one- or two-year contracts and 4 are flagged; their probabilities are calibrated
+    (10.6% vs 11.1%, 3.3% vs 2.9%). How to reach them is a business decision (README §16).
+  - *Property-based tests* (`tests/test_properties.py`, 13; Hypothesis 6.173.2, test-only, + sortedcontainers in
+    the lock file): any record scores or raises `InvalidInputError` (both outcomes about half the time, checked
+    with `--hypothesis-show-statistics`), batch = alone; calibrator increasing for any slope > 0, strictly where
+    float64 can show it, non-positive slope refused on load; bands from random layouts tile 0-1, contain each
+    probability, keep score order, decision band or above = flagged (threshold and its float neighbours
+    included). Profiles in `tests/conftest.py`: dev 100 examples, ci 300 (`HYPOTHESIS_PROFILE=ci` in CI);
+    `.hypothesis/` git-ignored.
+  - *Four real problems found and fixed:* (1) an integer beyond float range anywhere in a record crashed with
+    `OverflowError` in pandas' type inference; `_to_frame` now uses `dtype=object`, `_as_number` reports it as
+    not finite, `_as_category` refuses it, an unprintable customer ID is an `InvalidInputError`, and messages
+    quote values through `_shown` (shortened; "an integer of about N digits" past Python's 4,300-digit print
+    limit). (2) a single customer with a blank add-on service column raised a pandas `FutureWarning` (downcast
+    in `replace`, removed in pandas 3) in `ChurnFeatureEngineer`; now `mask`, identical frames on all 5,634
+    training customers for every feature setting. (3) a record missing a column in a list of dicts was imputed
+    in a batch but rejected alone; now rejected in both (behaviour change, see §6). (4) `apply_calibration`
+    warned on `exp` overflow for extreme parameters; `np.errstate(over="ignore")`, same values.
+  - *Verification without a new test read:* `predict()` on all training customers = bare pipeline (max
+    difference 0.0); README §11 example identical to the last digit; subgroup outputs byte-identical before
+    and after the fixes; the subgroup OOF check reproduces the evaluation record.
+  - *CI* (`tests.yml`, `notebooks.yml`, passes `actionlint`): `tests` matrix Ubuntu + Windows (`shell: bash`,
+    `fail-fast: false`, 45 min); `latest-deps` weekly/manual (`pip install --upgrade --upgrade-strategy eager
+    -r requirements.txt`, prints the versions that differ from the lock); notebooks 01-02 weekly (21 s, 27 s
+    locally, figures byte-identical), 03 manual only. Dry run 2026-12-14: 12 packages newer than the lock, all
+    Jupyter-side; scikit-learn, pandas, NumPy are at the top of their ranges, so `latest-deps` cannot see e.g.
+    scikit-learn 1.8 until the `<1.8` cap is raised. **None of the new jobs has run on GitHub yet.**
 - **Housekeeping:**
   - **History rewritten twice, before the first push:** on 2026-12-08 the local path was removed
     from every commit (it was only ever in two lines of this file); on 2026-12-09 the author and
@@ -714,5 +769,32 @@ gate passed its first CI run with every metric unchanged."
   read twice. Made-up customers test the learned relationships without touching it.
 - *Isn't a random forest non-monotonic?* Yes, hence the 0.02 slack, about twice the worst jaggedness
   measured. The minimum-effect checks stop the slack from hiding a flat or reversed relationship.
-- *What next?* Subgroup evaluation on out-of-fold predictions, Hypothesis property tests, Windows and
-  newest-dependency CI jobs, notebook smoke runs, mutation testing, and a loose performance budget.
+- *What next?* Done since (improvement 4): subgroup evaluation, Hypothesis property tests, Windows and
+  newest-dependency CI jobs, notebook smoke runs. Left: mutation testing and a loose performance budget.
+
+### Testing priority 2 (improvement 4)
+
+**30 seconds:** "With the quality gate in place, I widened what the tests could see. I checked the model per
+subgroup on out-of-fold training predictions, since the test split had already been read twice: the
+probabilities are calibrated for every gender, age, contract and tenure group, gender makes no difference,
+but one threshold almost never flags churners on long contracts, 4 of 169. I added property-based tests that
+throw hundreds of generated inputs at each rule; on the first runs they found four real bugs, including a
+crash on a huge number. And CI now runs on Windows, weekly on the newest allowed libraries, and runs the
+notebooks."
+
+- **Subgroups, honestly:** out-of-fold scores, each customer scored by a model that never saw them;
+  cross-fitted calibration; intervals on everything; groups judged only with 30+ churners and non-churners.
+- **Reading it right:** calibration must hold in every group; recall and precision cannot be equal across
+  groups with different churn rates under one threshold while staying calibrated. So the report separates
+  "calibration drift" (none) from "decision differences" (who gets flagged: a business question).
+- **The finding worth acting on:** 11.3% of churners are on one- or two-year contracts and the model flags
+  almost none of them, yet their probabilities are calibrated, so a separate offer or threshold could rank
+  them by `churn_probability`.
+- **Property tests found:** an `OverflowError` on integers beyond float range; a pandas deprecation warning
+  for a single customer with a blank service column; a batch/alone inconsistency for a record missing a
+  column; an overflow warning in the calibrator. All fixed, no score changed on valid input.
+- **Lessons worth telling:** (1) measure what the generator produces (at first, batches of more than one
+  almost never scored, so batch invariance was untested); (2) a "flag" on recall differences would have been
+  misleading, so the rule follows the statistics; (3) don't re-read the test split to verify a refactor when
+  training data can prove it.
+

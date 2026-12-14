@@ -172,6 +172,13 @@ class QualityGateConfig:
 
 
 @dataclass(frozen=True)
+class SubgroupConfig:
+    columns: tuple[str, ...]              # categorical features whose levels are the groups
+    tenure_band_edges: tuple[int, ...]    # inclusive upper month of each tenure band; the last band is open
+    min_churners: int                     # a group is judged only with this many churners and non-churners
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     random_seed: int
     raw_data_path: Path
@@ -190,6 +197,7 @@ class ProjectConfig:
     inference: InferenceConfig
     calibration: CalibrationConfig
     quality_gate: QualityGateConfig
+    subgroups: SubgroupConfig
 
 
 def _require(section: dict[str, Any], key: str, where: str) -> Any:
@@ -456,6 +464,25 @@ def _parse_quality_gate(section: dict[str, Any]) -> QualityGateConfig:
     return QualityGateConfig(**values)
 
 
+def _parse_subgroups(section: dict[str, Any], schema: SchemaConfig) -> SubgroupConfig:
+    where = "subgroups"
+    columns = _require(section, "columns", where)
+    if (not isinstance(columns, list) or len(set(columns)) != len(columns)
+            or any(c not in schema.categorical_features for c in columns)):
+        raise ConfigError("subgroups.columns must be distinct names from schema.categorical_features")
+    edges = section.get("tenure_band_edges") or []
+    if (not isinstance(edges, list)
+            or any(isinstance(e, bool) or not isinstance(e, int) or e < 0 for e in edges)
+            or any(a >= b for a, b in zip(edges, edges[1:]))):
+        raise ConfigError("subgroups.tenure_band_edges must be strictly increasing whole months >= 0")
+    if not columns and not edges:
+        raise ConfigError("subgroups needs at least one column or tenure band edge")
+    minimum = _require(section, "min_churners", where)
+    if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 5:
+        raise ConfigError("subgroups.min_churners must be an integer >= 5")
+    return SubgroupConfig(columns=tuple(columns), tenure_band_edges=tuple(edges), min_churners=minimum)
+
+
 def _parse_sha256(value: Any) -> str:
     """The pinned dataset hash is mandatory: without it a changed upstream file would go unnoticed."""
     text = str(value or "").strip().lower()
@@ -543,6 +570,7 @@ def load_config(path: Path | str = DEFAULT_CONFIG_PATH, root: Path = PROJECT_ROO
         inference=_parse_inference(_require(raw, "inference", "config"), evaluation, schema),
         calibration=_parse_calibration(_require(raw, "calibration", "config")),
         quality_gate=_parse_quality_gate(_require(raw, "quality_gate", "config")),
+        subgroups=_parse_subgroups(_require(raw, "subgroups", "config"), schema),
     )
 
 
